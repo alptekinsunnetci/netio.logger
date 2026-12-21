@@ -108,17 +108,18 @@ Web şifresi (`WEB_PASS_FILE` veya `WEB_PASS`) verilmezse uygulama her açılı�
 
 ## Kurulum scripti
 
-`setup.sh` hem ilk kurulumu hem de sonraki bakım işlerini yapar. Komut verilmeden çalıştırılırsa kurulum yoksa kurar, varsa günceller.
+`setup.sh` hem ilk kurulumu hem de sonraki bakım işlerini yapar. Komut verilmeden çalıştırılırsa kurulum yoksa kurar, varsa günceller. Kurulum sırasında script kendini `/usr/local/sbin/netio-logger-setup` olarak kaydeder; `curl | bash` ile kurduysanız sonraki işler için bu komutu kullanın:
 
 ```bash
-sudo bash setup.sh install        # kurulum
-sudo bash setup.sh update         # güncelleme (ayarlar korunur)
-sudo bash setup.sh reconfigure    # ayarları değiştir
-sudo bash setup.sh status         # servis, sağlık, bekleyen dosyalar, disk
-sudo bash setup.sh uninstall      # kaldır (loglar, arşivler ve ayarlar korunur)
-sudo bash setup.sh uninstall --purge   # her şeyi sil
-sudo bash setup.sh help
+sudo /usr/local/sbin/netio-logger-setup update         # güncelleme (ayarlar korunur)
+sudo /usr/local/sbin/netio-logger-setup reconfigure    # ayarları değiştir
+sudo /usr/local/sbin/netio-logger-setup status         # servis, sağlık, bekleyen dosyalar, disk
+sudo /usr/local/sbin/netio-logger-setup uninstall      # kaldır (loglar, arşivler ve ayarlar korunur)
+sudo /usr/local/sbin/netio-logger-setup uninstall --purge   # her şeyi sil
+sudo /usr/local/sbin/netio-logger-setup help
 ```
+
+İndirdiğiniz `setup.sh` dosyasıyla da aynı komutlar çalışır (`sudo bash setup.sh install`, `sudo bash setup.sh update` …). Yönetim komutu her kurulum, `update` ve `reconfigure` sonrasında yenilenir: yerel bir `setup.sh` dosyasıyla çalıştırdıysanız o dosya, aksi halde GitHub'daki güncel script kurulur.
 
 | Seçenek | Açıklama |
 | :--- | :--- |
@@ -145,6 +146,7 @@ sudo bash setup.sh help
 | Yol | İçerik |
 | :--- | :--- |
 | `/usr/local/bin/netio.logger` | Program |
+| `/usr/local/sbin/netio-logger-setup` | Kurulum ve yönetim scripti (`--purge` ile silinir) |
 | `/etc/netio-logger/config.env` | Ayarlar (`root:netio`, `0640`) |
 | `/etc/netio-logger/web_pass` | Web şifresi (`root:netio`, `0640`) |
 | `/etc/netio-logger/tls.crt`, `tls.key` | HTTPS sertifikası ve anahtarı |
@@ -168,7 +170,7 @@ curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/
 
 ## Yapılandırma
 
-Ayarlar ortam değişkenleriyle veya komut satırı parametreleriyle verilir; ikisi birden verilirse **parametre geçerlidir**. Kurulum scriptiyle kurulan sistemlerde ayarlar `/etc/netio-logger/config.env` dosyasındadır; değiştirmek için `sudo bash setup.sh reconfigure` kullanın.
+Ayarlar ortam değişkenleriyle veya komut satırı parametreleriyle verilir; ikisi birden verilirse **parametre geçerlidir**. Kurulum scriptiyle kurulan sistemlerde ayarlar `/etc/netio-logger/config.env` dosyasındadır; değiştirmek için `sudo /usr/local/sbin/netio-logger-setup reconfigure` kullanın.
 
 | Parametre | Ortam değişkeni | Varsayılan | Açıklama |
 | :--- | :--- | :--- | :--- |
@@ -370,7 +372,7 @@ openssl ts -verify -data 13.log -in 13.log.tsr -CAfile cacert.pem -untrusted tsa
 
 FreeTSA istekleri nonce ve sertifika talebiyle gönderilir; gelen yanıtın imzası, dosya özeti ve nonce değeri kaydedilmeden önce kontrol edilir. Sunucuya yalnızca dosyanın SHA-256 özeti gider, log içeriği gönderilmez.
 
-Zamane için: Kamu SM'nin sağladığı istemci ZIP dosyasındaki JAR'ı sunucuya kopyalayın ve `sudo bash setup.sh reconfigure` ile Zamane'yi seçin; script JAR'ı `/home/netio/zamane/` altına kopyalar ve gerekirse Java'yı kurar. Elle kurulumda JAR'ı servis kullanıcısının okuyabileceği bir yere koyun, Java'yı kurun ve web arayüzünde ⚙ → *TÜBİTAK Zamane* ya da `tsa-config` komutuyla JAR yolu, kullanıcı adı, şifre ve sunucu adresini girin. Kurulumu `test_zamane.sh` ile önceden deneyebilirsiniz. Zamane istemcisi şifreyi komut satırı parametresi olarak aldığından, çalıştığı sırada şifre sunucudaki diğer kullanıcılara `ps` çıktısında görünebilir.
+Zamane için: Kamu SM'nin sağladığı istemci ZIP dosyasındaki JAR'ı sunucuya kopyalayın ve `sudo /usr/local/sbin/netio-logger-setup reconfigure` ile Zamane'yi seçin; script JAR'ı `/home/netio/zamane/` altına kopyalar ve gerekirse Java'yı kurar. Elle kurulumda JAR'ı servis kullanıcısının okuyabileceği bir yere koyun, Java'yı kurun ve web arayüzünde ⚙ → *TÜBİTAK Zamane* ya da `tsa-config` komutuyla JAR yolu, kullanıcı adı, şifre ve sunucu adresini girin. Kurulumu `test_zamane.sh` ile önceden deneyebilirsiniz. Zamane istemcisi şifreyi komut satırı parametresi olarak aldığından, çalıştığı sırada şifre sunucudaki diğer kullanıcılara `ps` çıktısında görünebilir.
 
 ## Saklama süresi
 
@@ -459,7 +461,7 @@ netio.logger daha önce lisans anahtarıyla dağıtılıyordu. Açık kaynak sü
 - Servis dosyasının `ExecStart` satırındaki parametreleri (`-system_id`, `-web_port`, `-web_user`, `-web_pass`, `-worker_count` vb.) ve `Environment=` satırlarını okuyup `/etc/netio-logger/config.env` dosyasına taşır; `-license` parametresi atılır. Web kullanıcı adı ve şifresi korunur.
 - Programı `/usr/local/bin` altına kurar, servisi root yerine `netio` kullanıcısıyla çalışacak şekilde yeniden yazar ve mevcut log/arşiv dosyalarının sahipliğini bu kullanıcıya devreder.
 - Yeni sürüm sağlıklı başlarsa eski programı ve `license_cache.json` dosyasını siler; başlamazsa eski kurulumu olduğu gibi geri yükler. Yedekler `/var/backups/netio-logger/` altındadır.
-- Davranışı değiştirmemek için portlar aynı kalır, HTTPS ve saklama süresi kapalı başlar; açmak için `sudo bash setup.sh reconfigure` çalıştırın.
+- Davranışı değiştirmemek için portlar aynı kalır, HTTPS ve saklama süresi kapalı başlar; açmak için `sudo /usr/local/sbin/netio-logger-setup reconfigure` çalıştırın.
 
 **Elle kurulumda:**
 

@@ -2,6 +2,13 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [Yayımlanmamış]
+
+### Kurulum scripti
+
+- Script kurulum sırasında kendini `/usr/local/sbin/netio-logger-setup` olarak kaydeder. `curl | bash` ile kurulan sistemlerde `status`, `update`, `reconfigure` ve `uninstall` bu komutla çalıştırılır; kurulum özeti ve uyarılar artık çalışan komutu gösterir.
+- `curl | bash` `/bin` gibi içinde `bash` dosyası bulunan bir dizinden çalıştırıldığında satır sonu düzeltmesinin bu dosyaya dokunabilmesi engellendi.
+
 ## [1.0.0] - 2026-12-21
 
 İlk açık kaynak sürüm. Lisans kontrolü tamamen kaldırıldı; netio.logger artık Apache License 2.0 ile dağıtılıyor.

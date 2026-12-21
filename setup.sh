@@ -6,6 +6,7 @@
 # Kullanım:
 #   curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash
 #   sudo bash setup.sh [KOMUT] [SEÇENEKLER]
+#   sudo /usr/local/sbin/netio-logger-setup [KOMUT] [SEÇENEKLER]   (kurulumdan sonra)
 #
 # Komutlar:
 #   install       Kurar. Komut verilmezse: kurulum yoksa install, varsa update.
@@ -36,8 +37,10 @@
 #   INSTALL_JAVA  CONFIGURE_FIREWALL  ENABLE_NTP (evet|hayır)  TIMEZONE (örn. Europe/Istanbul)
 #   NETIO_VERSION (--version ile aynı)  INSTALL_DIR (--install-dir ile aynı)
 
-# Windows satır sonlarıyla kaydedilmişse kendini düzelt.
-if [ -f "$0" ] && grep -q $'\r$' "$0" 2>/dev/null; then
+# Windows satır sonlarıyla kaydedilmişse kendini düzelt. "curl | bash" ile
+# çalışınca $0 "bash" olur; bulunulan dizindeki aynı adlı dosyaya dokunulmaz.
+if [ -f "$0" ] && head -n 3 "$0" 2>/dev/null | grep -q 'netio.logger kurulum ve yönetim scripti' &&
+    grep -q $'\r$' "$0" 2>/dev/null; then
     sed -i 's/\r$//' "$0"
     exec bash "$0" "$@"
 fi
@@ -55,11 +58,29 @@ TLS_KEY="$CONF_DIR/tls.key"
 FW_RECORD="$CONF_DIR/firewall.rules"
 LE_HOOK="/etc/letsencrypt/renewal-hooks/deploy/netio-logger.sh"
 BIN="/usr/local/bin/netio.logger"
+SETUP_CMD="/usr/local/sbin/netio-logger-setup"
+SETUP_URL="https://raw.githubusercontent.com/${REPO}/main/setup.sh"
 BACKUP_ROOT="/var/backups/netio-logger"
 LEGACY_ENV="/etc/netio-logger.env"
 RUN_USER="netio"
 DEFAULT_INSTALL_DIR="/home/netio"
 SAFE_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# FILE bu scriptin bir kopyası mı?
+is_setup_script() {
+    [ -f "$1" ] && head -n 3 "$1" 2>/dev/null | grep -q 'netio.logger kurulum ve yönetim scripti'
+}
+
+# Bu scripti yeniden çalıştırmak için kullanıcıya gösterilecek komut.
+self_cmd() {
+    if [ -x "$SETUP_CMD" ]; then
+        echo "sudo $SETUP_CMD"
+    elif is_setup_script "$0"; then
+        echo "sudo bash $0"
+    else
+        echo "curl -fsSL $SETUP_URL | sudo bash -s --"
+    fi
+}
 
 if [ -t 1 ]; then
     RED=$'\033[0;31m' GREEN=$'\033[0;32m' YELLOW=$'\033[1;33m' CYAN=$'\033[0;36m' BOLD=$'\033[1m' NC=$'\033[0m'
@@ -115,7 +136,7 @@ while [ $# -gt 0 ]; do
         --no-firewall) OPT_FIREWALL=0 ;;
         --purge) OPT_PURGE=1 ;;
         -h | --help) COMMAND="help" ;;
-        *) die "Bilinmeyen parametre: $1 (yardım için: bash setup.sh help)" ;;
+        *) die "Bilinmeyen parametre: $1 (yardım için: $(self_cmd) help)" ;;
     esac
     shift
 done
@@ -136,7 +157,7 @@ fi
 interactive() { [ -n "$TTY" ]; }
 
 usage() {
-    if [ -f "$0" ]; then
+    if is_setup_script "$0"; then
         sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"
     else
         echo "Yardım: https://github.com/${REPO}#kurulum"
@@ -413,12 +434,39 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Bu scripti $SETUP_CMD olarak kurar; böylece "curl | bash" ile kurulan
+# sistemlerde de status/update/reconfigure çalışır. Yerel bir dosyadan
+# çalıştırıldıysa o dosya, aksi halde (curl | bash veya kurulu kopya)
+# GitHub'daki güncel script kurulur. İndirilemezse kurulum yine sürer.
+install_self() {
+    local src="" new tmp
+    new="$(mktemp)"
+    if is_setup_script "$0" && [ "$(readlink -f "$0")" != "$SETUP_CMD" ]; then
+        src="$0"
+    elif [ -z "$OPT_BINARY" ] &&
+        curl -fsSL --retry 2 --connect-timeout 10 -o "$new" "$SETUP_URL" 2>/dev/null &&
+        is_setup_script "$new" && bash -n "$new" 2>/dev/null; then
+        src="$new"
+    elif [ ! -f "$SETUP_CMD" ]; then
+        warn "Yönetim komutu kurulamadı ($SETUP_CMD); bakım için setup.sh dosyasını saklayın."
+    fi
+    if [ -n "$src" ] && ! { [ -f "$SETUP_CMD" ] && [ "$(sha256sum <"$src")" = "$(sha256sum <"$SETUP_CMD")" ]; }; then
+        mkdir -p "$(dirname "$SETUP_CMD")"
+        tmp="$(mktemp "$SETUP_CMD.XXXXXX")"
+        cat "$src" >"$tmp"
+        chmod 0755 "$tmp"
+        mv -f "$tmp" "$SETUP_CMD"
+        ok "Yönetim komutu: $SETUP_CMD"
+    fi
+    rm -f "$new"
+}
+
 no_release_help() {
     die "GitHub'da ${OPT_VERSION} için yayınlanmış bir sürüm (veya ${ARCH} dosyası) bulunamadı.
   Kaynak koddan derleyip --binary ile kurabilirsiniz:
     git clone https://github.com/${REPO}.git && cd netio.logger
     CGO_ENABLED=0 GOOS=linux GOARCH=${ARCH} go build -trimpath -ldflags \"-s -w\" -o netio.logger .
-    sudo bash setup.sh install --binary ./netio.logger"
+    $(self_cmd) install --binary ./netio.logger"
 }
 
 fetch_binary() {
@@ -482,7 +530,7 @@ write_conf() {
     tmp="$(mktemp "$CONF_DIR/.config.XXXXXX")"
     {
         echo "# netio.logger yapılandırması (setup.sh tarafından yazıldı: $(date '+%Y-%m-%d %H:%M'))"
-        echo "# Değiştirmek için: sudo bash setup.sh reconfigure"
+        echo "# Değiştirmek için: sudo $SETUP_CMD reconfigure"
         echo "# Elle düzenlerseniz değerleri tırnaksız ve boşluksuz yazın, sonra:"
         echo "#   sudo systemctl restart ${SERVICE}"
         echo "# Tüm ayarlar: https://github.com/${REPO}#yapılandırma"
@@ -749,7 +797,7 @@ apply_tsa() {
     local file jar_dir jar
     file="$(tsa_file)"
     if [ "$TSA_PROVIDER_SEL" = zamane ] && ! ensure_java; then
-        warn "Java yok; Zamane kullanılamaz. FreeTSA ile devam ediliyor (sonra: setup.sh reconfigure)."
+        warn "Java yok; Zamane kullanılamaz. FreeTSA ile devam ediliyor (sonra: sudo $SETUP_CMD reconfigure)."
         TSA_PROVIDER_SEL="freetsa"
     fi
     if [ "$TSA_PROVIDER_SEL" = zamane ]; then
@@ -1194,11 +1242,16 @@ print_summary() {
     echo "                transport udp ${LISTEN_PORT}"
     echo ""
     echo "  ${YELLOW}Komutlar${NC}"
-    echo "    sudo bash setup.sh status         durum"
-    echo "    sudo bash setup.sh update         güncelleme"
-    echo "    sudo bash setup.sh reconfigure    ayarları değiştir"
-    echo "    journalctl -u $SERVICE -f        canlı log"
-    echo "    $BIN verify $ARCHIVE_DIR"
+    local cmds=("sudo $SETUP_CMD status" "sudo $SETUP_CMD update" "sudo $SETUP_CMD reconfigure"
+        "journalctl -u $SERVICE -f" "$BIN verify $ARCHIVE_DIR")
+    local descs=("durum" "güncelleme" "ayarları değiştir" "canlı log" "arşivleri doğrula")
+    local width=0 c i
+    for c in "${cmds[@]}"; do
+        if [ "${#c}" -gt "$width" ]; then width=${#c}; fi
+    done
+    for i in "${!cmds[@]}"; do
+        printf '    %-*s  %s\n' "$width" "${cmds[$i]}" "${descs[$i]}"
+    done
     echo ""
 }
 
@@ -1468,7 +1521,7 @@ cmd_install() {
         return
     fi
     if ! interactive && [ "$OPT_YES" -eq 0 ]; then
-        die "Terminal bulunamadı. Etkileşimsiz kurulum için --yes kullanın (bkz. bash setup.sh help)."
+        die "Terminal bulunamadı. Etkileşimsiz kurulum için --yes kullanın (bkz. $(self_cmd) help)."
     fi
     INSTALL_DIR="${OPT_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
     valid_abs_path "$INSTALL_DIR" || die "Kurulum dizini geçersiz: $INSTALL_DIR. $HINT"
@@ -1488,11 +1541,12 @@ cmd_install() {
     ensure_user
     install -m 0755 -o root -g root "$NEW_BIN" "$BIN"
     ok "$BIN ($NEW_VERSION)"
+    install_self
     setup_time
 
     apply_and_start
     if [ "$APPLY_OK" = 0 ]; then
-        die "Kurulum tamamlanamadı. Sorunu giderip 'sudo bash setup.sh reconfigure' çalıştırın."
+        die "Kurulum tamamlanamadı. Sorunu giderip 'sudo $SETUP_CMD reconfigure' çalıştırın."
     fi
     section "Güvenlik duvarı"
     apply_firewall
@@ -1501,7 +1555,7 @@ cmd_install() {
 
 cmd_update() {
     local old_bin old_version
-    is_installed || die "Kurulum bulunamadı. Kurmak için: sudo bash setup.sh install"
+    is_installed || die "Kurulum bulunamadı. Kurmak için: $(self_cmd) install"
     section "Güncelleme"
     preflight
     ensure_tools
@@ -1523,6 +1577,7 @@ cmd_update() {
     if [ "$WAS_LEGACY" = 0 ] && [ -z "$OPT_BINARY" ] && [ "${old_version:-}" = "$NEW_VERSION" ]; then
         if ! interactive || ! ask_yn "Zaten en güncel sürüm. Yine de yeniden kurulsun mu?" h; then
             ok "Zaten güncel ($NEW_VERSION)"
+            install_self
             return
         fi
     fi
@@ -1555,6 +1610,7 @@ cmd_update() {
     fi
     ok "$SERVICE $NEW_VERSION çalışıyor"
     IN_TRANSACTION=0
+    install_self
 
     if [ "$WAS_LEGACY" = 1 ]; then
         # Düz metin şifre içeren eski dosyayı ve eski programı kaldır (yedekte duruyor).
@@ -1566,7 +1622,7 @@ cmd_update() {
         if [ -n "$GENERATED_PASS" ]; then
             warn "Eski kurulumda web şifresi bulunamadı; yeni bir şifre oluşturuldu."
         fi
-        info "HTTPS ve arşiv saklama süresi kapalı başlar. Açmak için: sudo bash setup.sh reconfigure"
+        info "HTTPS ve arşiv saklama süresi kapalı başlar. Açmak için: sudo $SETUP_CMD reconfigure"
         print_summary "GÜNCELLEME VE GEÇİŞ TAMAMLANDI"
     else
         echo ""
@@ -1576,9 +1632,9 @@ cmd_update() {
 }
 
 cmd_reconfigure() {
-    is_installed || die "Kurulum bulunamadı. Kurmak için: sudo bash setup.sh install"
+    is_installed || die "Kurulum bulunamadı. Kurmak için: $(self_cmd) install"
     if is_legacy; then
-        die "Bu kurulum eski düzende. Önce güncelleyin: sudo bash setup.sh update"
+        die "Bu kurulum eski düzende. Önce güncelleyin: $(self_cmd) update"
     fi
     interactive || [ "$OPT_YES" -eq 1 ] || die "Terminal bulunamadı. Etkileşimsiz kullanım için --yes ekleyin."
     section "Ön kontroller"
@@ -1596,6 +1652,7 @@ cmd_reconfigure() {
     if [ "$APPLY_OK" = 0 ]; then
         rollback "Yeni ayarlar uygulanamadı."
     fi
+    install_self
     section "Güvenlik duvarı"
     apply_firewall
     print_summary "AYARLAR GÜNCELLENDİ"
@@ -1605,7 +1662,7 @@ cmd_status() {
     local state since health pending last_zip
     is_installed || die "netio.logger kurulu değil."
     if is_legacy; then
-        warn "Eski düzende bir kurulum. Güncellemek için: sudo bash setup.sh update"
+        warn "Eski düzende bir kurulum. Güncellemek için: $(self_cmd) update"
     else
         load_installed
     fi
@@ -1613,7 +1670,7 @@ cmd_status() {
     state="$(systemctl is-active "$SERVICE" 2>/dev/null || true)"
     since="$(systemctl show -p ActiveEnterTimestamp --value "$SERVICE" 2>/dev/null || true)"
     if [ "$state" = active ]; then ok "$SERVICE: aktif (başlangıç: ${since:-?})"; else warn "$SERVICE: ${state:-bilinmiyor}"; fi
-    if [ -x "$BIN" ]; then ok "Sürüm: $(timeout 10 "$BIN" -version 2>/dev/null | awk '{print $2}')"; fi
+    if [ -x "$BIN" ]; then ok "Sürüm: $(timeout 10 "$BIN" -version 2>/dev/null | awk 'NR==1{print $2}')"; fi
     if [ ! -f "$CONF" ]; then
         echo ""
         return
@@ -1697,7 +1754,7 @@ cmd_uninstall() {
     ok "Program kaldırıldı"
 
     if [ "$OPT_PURGE" -eq 1 ]; then
-        rm -rf "$CONF_DIR" "$LOG_DIR" "$ARCHIVE_DIR" "$LEGACY_ENV"
+        rm -rf "$CONF_DIR" "$LOG_DIR" "$ARCHIVE_DIR" "$LEGACY_ENV" "$SETUP_CMD"
         rm -rf "${INSTALL_DIR:?}/zamane" "${INSTALL_DIR:?}/tsa_settings.json" "${INSTALL_DIR:?}/license_cache.json"
         rmdir "$INSTALL_DIR" 2>/dev/null || warn "$INSTALL_DIR boş değil; kalan dosyalar silinmedi."
         if id "$RUN_USER" >/dev/null 2>&1; then userdel "$RUN_USER" 2>/dev/null || true; fi
@@ -1705,7 +1762,7 @@ cmd_uninstall() {
     else
         echo ""
         info "Korunanlar: $CONF_DIR, $LOG_DIR, $ARCHIVE_DIR"
-        info "Tümünü silmek için: sudo bash setup.sh uninstall --purge"
+        info "Tümünü silmek için: $(self_cmd) uninstall --purge"
     fi
     echo ""
     echo "${GREEN}  KALDIRMA TAMAMLANDI${NC}"
@@ -1720,6 +1777,6 @@ if [ "$COMMAND" = help ]; then
     usage
     exit 0
 fi
-[ "$(id -u)" -eq 0 ] || die "Bu script root olarak çalıştırılmalı: sudo bash setup.sh $COMMAND"
+[ "$(id -u)" -eq 0 ] || die "Bu script root olarak çalıştırılmalı: $(self_cmd) $COMMAND"
 if [ "$COMMAND" != status ]; then banner; fi
 "cmd_$COMMAND"
