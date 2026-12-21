@@ -1,0 +1,37 @@
+# Derleme çıktıları
+/netio.logger
+/netio.logger-*
+/netio_logger*
+*.exe
+/dist/
+
+# Çalışma zamanı verileri — gerçek trafik kayıtları (kişisel veri) içerir,
+# asla depoya eklemeyin.
+/logs/
+/archive/
+/tmp/
+/test_archive_extract/
+/test_zamane_tmp/
+tsa_settings.json
+*.log
+*.log.meta
+*.log.tsq
+*.log.tsr
+*.log.zd
+
+# Gizli anahtarlar ve eski lisans modülü artıkları
+*.key
+*.key.pub
+*.pem
+license_cache.json
+.env
+
+# Üçüncü taraf istemciler (ör. Kamu SM Zamane / TSS istemcisi)
+*.jar
+
+# Editör / işletim sistemi
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

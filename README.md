@@ -1,0 +1,532 @@
+# netio.logger
+
+[![CI](https://github.com/alptekinsunnetci/netio.logger/actions/workflows/ci.yml/badge.svg)](https://github.com/alptekinsunnetci/netio.logger/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/alptekinsunnetci/netio.logger)](go.mod)
+[![Lisans: Apache 2.0](https://img.shields.io/badge/lisans-Apache%202.0-blue.svg)](LICENSE)
+
+**netio.logger**, router, firewall ve switch gibi ağ cihazlarından gelen **NetFlow v5, NetFlow v9 ve IPFIX** akışlarını toplayan, bunları saatlik dosyalara yazan, her dosyayı **SHA-256 hash zinciri** ve **güvenilir zaman damgası** (FreeTSA veya TÜBİTAK Kamu SM Zamane) ile koruyup arşivleyen açık kaynaklı bir log sunucusudur. 5651 sayılı Kanun kapsamındaki trafik kaydı tutma yükümlülüklerini kolaylaştırmak için tasarlanmıştır.
+
+Tek bir statik Go binary'si olarak çalışır; veritabanı veya ek servis gerektirmez. Kayıtları aramak ve imzalı arşivleri indirmek için yerleşik bir web arayüzü ve Prometheus metrikleri sunar.
+
+![netio.logger web arayüzü: bir saatin kayıtları, NAT sütunları ve sayfalama](docs/images/web-sorgu.png)
+
+> **English:** netio.logger is a single-binary NetFlow v5/v9 and IPFIX collector that writes flows to hourly CSV files, protects every file with a SHA-256 hash chain and an RFC 3161 trusted timestamp (FreeTSA or the Turkish Kamu SM Zamane service), archives signed hours as ZIP files and ships a web UI for searching them. It was built for the logging obligations of Turkish Law No. 5651. The documentation is in Turkish; code, logs and CLI output are in English.
+
+## İçindekiler
+
+- [Özellikler](#özellikler)
+- [Nasıl çalışır](#nasıl-çalışır)
+- [Kurulum](#kurulum)
+- [Kurulum scripti](#kurulum-scripti)
+- [Yapılandırma](#yapılandırma)
+- [Ağ cihazı ayarları](#ağ-cihazı-ayarları)
+- [Dosya yapısı ve biçimler](#dosya-yapısı-ve-biçimler)
+- [Bütünlük ve doğrulama](#bütünlük-ve-doğrulama)
+- [Zaman damgası sağlayıcıları](#zaman-damgası-sağlayıcıları)
+- [Saklama süresi](#saklama-süresi)
+- [Web arayüzü ve API](#web-arayüzü-ve-api)
+- [Metrikler ve izleme](#metrikler-ve-izleme)
+- [Güvenlik önerileri](#güvenlik-önerileri)
+- [Lisanslı sürümden geçiş](#lisanslı-sürümden-geçiş)
+- [Geliştirme](#geliştirme)
+- [Bilinen sınırlamalar](#bilinen-sınırlamalar)
+- [Yasal uyarı](#yasal-uyarı)
+- [Lisans](#lisans)
+
+## Özellikler
+
+- **Protokoller:** NetFlow v5, NetFlow v9 ve IPFIX (RFC 7011). Şablonlar her exporter ve observation domain için ayrı tutulur; birden fazla cihaz aynı şablon numarasını farklı alanlarla kullanabilir.
+- **NAT kaydı:** Cihaz gönderiyorsa NAT sonrası (dönüştürülmüş) kaynak/hedef adres ve portlar da yazılır: IPFIX/v9 alanları 225–228 ve 281–282, Cisco ASA NSEL alanları 40001–40004. Böylece "şu saatte şu genel IP:port'u hangi iç adres kullandı?" sorusu yanıtlanabilir. Sayaç taşımayan NAT olay kayıtları (Cisco IOS NAT logging, ASA bağlantı açılışı) da saklanır.
+- **IPv4 ve IPv6:** Her iki adres ailesindeki akışlar kaydedilir (`LOG_IPV6=false` ile yalnızca IPv4).
+- **Saatlik dosyalar:** Kayıtlar `logs/YYYY/MM/DD/HH.log` dosyalarına sunucu saatiyle, okunabilir CSV olarak yazılır. Trafik olmasa bile saat başında dosya kapatılır.
+- **Hash zinciri:** Her satır bir önceki satırın hash'ine bağlanır; zincir saatten saate devam eder. Satır değiştirmek, silmek veya sırasını bozmak tespit edilir. Zincir yalnızca dosyadaki baytlardan hesaplandığından herkes bağımsız olarak doğrulayabilir.
+- **Zaman damgası:** Kapanan her saatlik dosya, FreeTSA (RFC 3161) veya TÜBİTAK Kamu SM Zamane ile imzalanır. Zaman damgası alınamazsa dosya imzasız arşivlenmez; log dizininde kalır ve düzenli olarak yeniden denenir.
+- **Arşiv:** İmzalanan dosya, `.meta`, `.tsq`, `.tsr` / `.zd` dosyalarıyla birlikte `archive/YYYY/MM/DD/<SYSTEM_ID>_YYYYMMDDHH.zip` arşivine taşınır. Mevcut arşivlerin üzerine asla yazılmaz.
+- **Dayanıklılık:** Düzgün kapanışta kuyruktaki tüm kayıtlar diske yazılır. Çökme veya elektrik kesintisinden sonra yarım kalan dosyalar ve zincir otomatik olarak kurtarılır.
+- **Doğrulama aracı:** `netio.logger verify` komutu log dosyalarını, arşivleri veya dizinleri çevrimdışı doğrular.
+- **Saklama süresi:** `RETENTION_DAYS` ile belirtilen günden eski arşivler otomatik silinir (varsayılan: kapalı).
+- **Web arayüzü:** Tarih/saat seçerek sorgulama, kaynak/hedef/NAT IP (CIDR destekli) ve port filtreleri, sayfalama, imzalı arşiv indirme ve TSA ayarları. HTTP Basic kimlik doğrulaması ile korunur; HTTPS yerleşiktir.
+- **İzleme:** Prometheus metrikleri (`/metrics`) ve sağlık kontrolü (`/health`).
+- **Güvenlik:** Exporter izin listesi, CSP ve diğer güvenlik başlıkları, CSRF koruması, root olmadan ve sıkılaştırılmış systemd ayarlarıyla çalışan servis.
+- **Kurulum scripti:** Kurma, güncelleme (başarısızlıkta otomatik geri alma), yeniden yapılandırma, durum ve kaldırma; HTTPS sertifikası, NTP, güvenlik duvarı ve Zamane kurulumu dahil.
+
+## Nasıl çalışır
+
+```mermaid
+flowchart LR
+    R["Router / Firewall"] -- "UDP 2055: NetFlow / IPFIX" --> C["Collector<br/>exporter başına şablonlar"]
+    C --> W["Writer<br/>saatlik CSV + hash zinciri"]
+    W -- "saat kapanınca HH.log + .meta" --> F["Finalizer"]
+    F -- "SHA-256 özeti" --> T[("FreeTSA / Zamane")]
+    T -- ".tsr / .zd" --> F
+    F --> A[("archive/YYYY/MM/DD/SYSTEM_YYYYMMDDHH.zip")]
+    W -.-> UI["Web arayüzü"]
+    A -.-> UI
+```
+
+1. **Collector** UDP paketlerini alır ve exporter adresine göre worker'lara dağıtır; böylece bir cihazın paketleri sırasıyla, o cihazın şablonlarıyla çözülür.
+2. **Writer** kayıtları saatlik dosyaya yazar ve hash zincirini günceller. Saat dolduğunda dosyayı kapatır, `.meta` dosyasını yazar.
+3. **Finalizer** kapanan dosya için zaman damgası alır, ardından dosyayı arşive taşır. Başarısız olan işlemler 15 dakikada bir yeniden denenir.
+
+## Kurulum
+
+### Hızlı kurulum
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash
+```
+
+systemd kullanan Debian, Ubuntu ve RHEL ailesi (Rocky, AlmaLinux; `dnf`/`yum`) dağıtımlarda çalışır; Debian 12 üzerinde uçtan uca test edilmiştir. Script soruları sorar, yanıtları özetleyip onay ister ve kurulumdan sonra servisin sağlıklı çalıştığını kontrol eder. Ayrıntılar ve diğer komutlar için [Kurulum scripti](#kurulum-scripti) bölümüne bakın.
+
+### Kaynaktan derleme
+
+Go 1.24 veya üstü gerekir.
+
+```bash
+git clone https://github.com/alptekinsunnetci/netio.logger.git
+cd netio.logger
+go build -trimpath -ldflags "-s -w -X main.version=$(git describe --tags --always)" -o netio.logger .
+```
+
+Başka platformlar için çapraz derleme:
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o netio.logger-linux-arm64 .
+```
+
+### Elle çalıştırma
+
+```bash
+printf '%s\n' 'guclu-bir-sifre' > web_pass && chmod 600 web_pass
+export WEB_PASS_FILE=./web_pass
+export ALLOWED_EXPORTERS='192.0.2.1,10.10.0.0/24'
+./netio.logger -system-id=netio-01 -check-config   # ayarları doğrula
+./netio.logger -system-id=netio-01
+```
+
+Web şifresi (`WEB_PASS_FILE` veya `WEB_PASS`) verilmezse uygulama her açılışta rastgele bir şifre üretir ve log çıktısına yazar.
+
+## Kurulum scripti
+
+`setup.sh` hem ilk kurulumu hem de sonraki bakım işlerini yapar. Komut verilmeden çalıştırılırsa kurulum yoksa kurar, varsa günceller.
+
+```bash
+sudo bash setup.sh install        # kurulum
+sudo bash setup.sh update         # güncelleme (ayarlar korunur)
+sudo bash setup.sh reconfigure    # ayarları değiştir
+sudo bash setup.sh status         # servis, sağlık, bekleyen dosyalar, disk
+sudo bash setup.sh uninstall      # kaldır (loglar, arşivler ve ayarlar korunur)
+sudo bash setup.sh uninstall --purge   # her şeyi sil
+sudo bash setup.sh help
+```
+
+| Seçenek | Açıklama |
+| :--- | :--- |
+| `--version v1.2.3` | Belirli bir sürümü kurar (varsayılan: en son sürüm) |
+| `--binary DOSYA` | İndirmek yerine yerel bir dosyayı kurar (internetsiz sunucular, kendi derlemeniz) |
+| `--install-dir DİZİN` | Veri dizini (varsayılan: `/home/netio`) |
+| `-y`, `--yes` | Soru sormaz; değerleri ortam değişkenlerinden ve varsayılanlardan alır |
+| `--no-firewall` | ufw/firewalld kurallarına dokunmaz |
+
+**Kurulum sırasında yapılanlar**
+
+- Mimariye (amd64/arm64) uygun binary GitHub Releases'tan indirilir ve `checksums.txt` ile SHA-256 doğrulaması yapılır. Henüz yayımlanmış sürüm yoksa kaynaktan derleyip `--binary` ile kurma talimatı gösterilir.
+- Sistem kimliği, NetFlow portu, izin verilen cihazlar, IPv6, saklama süresi, arşiv dizini, web kullanıcı adı/şifresi, HTTPS, web erişim izni, izleme adresi ve zaman damgası sağlayıcısı sorulur. Geçersiz girişler yeniden sorulur; şifre boş bırakılırsa güçlü bir şifre üretilip sonda gösterilir.
+- Portların boş olduğu ve diskte yer olduğu kontrol edilir.
+- `netio` sistem kullanıcısı oluşturulur; servis root olmadan çalışır. 80/443 gibi portlar için yalnızca `CAP_NET_BIND_SERVICE` yetkisi verilir.
+- **HTTPS:** Kendinden imzalı bir sertifika (EC P-256, 10 yıl, sunucu adı ve IP'leri SAN olarak) üretilir ya da mevcut sertifikanız kopyalanır. Sertifika Let's Encrypt'ten geliyorsa yenilemelerde kopyalayıp servisi yeniden başlatan bir certbot kancası kurulur.
+- **Zaman:** Saat dilimi Europe/Istanbul değilse ayarlanması önerilir; NTP kapalıysa açılır (gerekirse `systemd-timesyncd` veya `chrony` kurulur).
+- **Zamane:** Seçilirse JAR dosyası servis kullanıcısının okuyabileceği yere kopyalanır, gerekirse Java kurulur.
+- **Güvenlik duvarı:** ufw veya firewalld etkinse NetFlow portu yalnızca izin verilen cihazlara, web portu yalnızca izin verilen ağlara açılır. Eklenen kurallar kaydedilir; kaldırma sırasında yalnızca bunlar silinir, sizin kurallarınıza dokunulmaz.
+- Ayarlar uygulama tarafından `-check-config` ile servis kullanıcısı olarak doğrulanır; ardından servis başlatılır ve `/health` yanıt verene kadar beklenir.
+
+**Dosyalar**
+
+| Yol | İçerik |
+| :--- | :--- |
+| `/usr/local/bin/netio.logger` | Program |
+| `/etc/netio-logger/config.env` | Ayarlar (`root:netio`, `0640`) |
+| `/etc/netio-logger/web_pass` | Web şifresi (`root:netio`, `0640`) |
+| `/etc/netio-logger/tls.crt`, `tls.key` | HTTPS sertifikası ve anahtarı |
+| `/etc/netio-logger/firewall.rules` | Scriptin eklediği güvenlik duvarı kuralları |
+| `/etc/systemd/system/netio-logger.service` | systemd servisi (`ProtectSystem=strict` ve diğer sıkılaştırmalarla) |
+| `/home/netio/logs`, `/home/netio/archive` | Saatlik loglar ve imzalı arşivler |
+| `/home/netio/tsa_settings.json` | Zaman damgası ayarları |
+| `/var/backups/netio-logger/` | Güncelleme ve yeniden yapılandırma öncesi yedekler (son 5) |
+
+**Güncelleme ve geri alma:** `update` yeni sürümü indirip doğrular, mevcut programı, servis dosyasını ve ayarları yedekler, servisi yeni sürümle başlatır ve sağlık kontrolü yapar. Yeni sürüm ayarları doğrulayamazsa veya başlamazsa önceki sürüm otomatik olarak geri yüklenir. Aynı yöntem `reconfigure` için de geçerlidir. Güncelleme sırasında servis birkaç saniye durur; bu sürede gelen UDP paketleri kaydedilemez.
+
+**Etkileşimsiz kurulum:** `--yes` ile sorular sorulmaz; değerler aşağıdaki ortam değişkenlerinden, yoksa varsayılanlardan alınır. `sudo` ortam değişkenlerini temizlediği için `sudo env ...` kullanın:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh |
+  sudo env SYSTEM_ID=firma-01 WEB_PASS='Guclu-Bir-Sifre' ALLOWED_EXPORTERS=192.168.1.1 \
+  RETENTION_DAYS=730 bash -s -- install --yes
+```
+
+`SYSTEM_ID`, `LISTEN_PORT`, `ALLOWED_EXPORTERS`, `LOG_IPV6`, `WORKER_COUNT`, `RETENTION_DAYS`, `ARCHIVE_DIR`, `WEB_USER`, `WEB_PASS`, `WEB_TLS` (`self-signed`, `custom`, `off`), `WEB_TLS_CERT_SRC`, `WEB_TLS_KEY_SRC`, `WEB_PORT`, `WEB_ALLOWED`, `METRICS_BIND`, `METRICS_PORT`, `TSA_PROVIDER` (`freetsa`, `zamane`), `ZAMANE_JAR`, `ZAMANE_USER`, `ZAMANE_PASS`, `ZAMANE_SERVER`, `ZAMANE_PORT`, `INSTALL_JAVA`, `CONFIGURE_FIREWALL`, `ENABLE_NTP` ve `TIMEZONE` desteklenir. Etkileşimli kurulumda aynı değişkenler varsayılan yanıt olarak kullanılır.
+
+## Yapılandırma
+
+Ayarlar ortam değişkenleriyle veya komut satırı parametreleriyle verilir; ikisi birden verilirse **parametre geçerlidir**. Kurulum scriptiyle kurulan sistemlerde ayarlar `/etc/netio-logger/config.env` dosyasındadır; değiştirmek için `sudo bash setup.sh reconfigure` kullanın.
+
+| Parametre | Ortam değişkeni | Varsayılan | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `-port` | `LISTEN_PORT` | `2055` | NetFlow/IPFIX dinleme portu (UDP, IPv4 ve IPv6) |
+| `-system-id` | `SYSTEM_ID` | `netio-01` | Sistem tanımlayıcısı; `.meta` dosyalarına ve arşiv adlarına yazılır. Yalnızca `A-Z a-z 0-9 . _ -` |
+| `-worker-count` | `WORKER_COUNT` | `1` | Paket çözümleyen worker sayısı (eski ad `WORK_COUNT` da geçerlidir) |
+| `-allowed-exporters` | `ALLOWED_EXPORTERS` | _(boş: hepsi)_ | Akış kabul edilecek cihazlar; virgülle ayrılmış IP veya CIDR |
+| `-log-ipv6` | `LOG_IPV6` | `true` | IPv6 akışlarını da kaydet (`true/false`, `yes/no`, `1/0`) |
+| `-log-dir` | `LOG_DIR` | `./logs` | Saatlik log dosyalarının dizini |
+| `-archive-dir` | `ARCHIVE_DIR` | `./archive` | İmzalı arşivlerin dizini |
+| `-retention-days` | `RETENTION_DAYS` | `0` | Bu kadar günden eski arşivleri sil; `0` hiç silmez. Bkz. [Saklama süresi](#saklama-süresi) |
+| `-web-port` | `WEB_PORT` | `8080` | Web arayüzü portu |
+| `-web-user` | `WEB_USER` | `admin` | Web arayüzü kullanıcı adı (`:` içeremez) |
+| `-web-pass-file` | `WEB_PASS_FILE` | | Web şifresinin okunacağı dosya (sondaki satır sonu atılır) |
+| `-web-pass` | `WEB_PASS` | _(rastgele)_ | Web şifresi; verilirse dosyaya göre önceliklidir. Parametreler `ps` çıktısında görünür, dosya tercih edin |
+| `-web-tls-cert` | `WEB_TLS_CERT` | | Verilirse web arayüzü HTTPS sunar (PEM sertifika, zincir dahil; en az TLS 1.2) |
+| `-web-tls-key` | `WEB_TLS_KEY` | | PEM özel anahtar |
+| `-metrics-port` | `METRICS_PORT` | `8081` | `/metrics` ve `/health` portu (kimlik doğrulamasız) |
+| `-metrics-bind` | `METRICS_BIND` | _(boş: tüm ağlar)_ | İzleme sunucusunun dinleyeceği IP, ör. `127.0.0.1` |
+| `-check-config` | | | Ayarları, şifre dosyasını, sertifikayı, dizin yazma izinlerini ve TSA ayarlarını kontrol edip çıkar (hata varsa çıkış kodu 1) |
+| `-version` | | | Sürümü yazdırır |
+
+Parametrelerin alt çizgili eski yazımları (`-system_id`, `-work_count`, `-web_port` vb.) da kabul edilir. Sertifika yenilendiğinde servisi yeniden başlatın.
+
+### Zaman damgası ayarları
+
+Zaman damgası sağlayıcısı web arayüzündeki ⚙ menüsünden veya komut satırından seçilir ve çalışma dizinindeki `tsa_settings.json` dosyasına (izin `0600`) kaydedilir. Değişiklik bir sonraki dosyadan itibaren geçerli olur; yeniden başlatma gerekmez.
+
+```bash
+cd /home/netio
+sudo -u netio netio.logger tsa-config                     # mevcut ayarları göster (şifre maskelenir)
+sudo -u netio netio.logger tsa-config -provider freetsa
+sudo -u netio env ZAMANE_PASS='...' netio.logger tsa-config -provider zamane \
+     -jar /home/netio/zamane/tss-client-console.jar -user 123456 \
+     -server http://zd.kamusm.gov.tr -port 80
+```
+
+Zamane şifresi `ZAMANE_PASS` ortam değişkeninden veya standart girdinin ilk satırından okunur; boş bırakılırsa kayıtlı şifre korunur.
+
+## Ağ cihazı ayarları
+
+Aşağıdaki örneklerde `192.0.2.10` netio.logger sunucusunun adresidir. Akışların ne kadar sürede kaydedileceği cihazın *active timeout* değerine bağlıdır; 1 dakika gibi kısa bir değer önerilir.
+
+**MikroTik RouterOS**
+
+```
+/ip traffic-flow set enabled=yes interfaces=all active-flow-timeout=1m
+/ip traffic-flow target add dst-address=192.0.2.10 port=2055 version=9
+```
+
+IPFIX için `version=ipfix` kullanabilirsiniz. NAT arkasındaki kullanıcıların genel IP/port eşleşmesini kaydetmek için IPFIX önerilir: RouterOS 7, IPFIX şablonunda NAT sonrası adres ve port alanlarını (`/ip traffic-flow ipfix` altındaki `nat-src-address`, `nat-src-port`, `nat-dst-address`, `nat-dst-port`) gönderebilir; `/ip traffic-flow ipfix print` ile açık olduklarını kontrol edin.
+
+**Cisco IOS (klasik NetFlow)**
+
+```
+ip flow-export version 9
+ip flow-export destination 192.0.2.10 2055
+!
+interface GigabitEthernet0/1
+ ip flow ingress
+ ip flow egress
+```
+
+**Cisco IOS NAT olayları**
+
+```
+ip nat log translations flow-export v9 udp destination 192.0.2.10 2055
+```
+
+**Cisco ASA (NSEL)**
+
+```
+flow-export destination inside 192.0.2.10 2055
+policy-map global_policy
+ class class-default
+  flow-export event-type all destination 192.0.2.10
+```
+
+ASA'nın NSEL alanlarındaki dönüştürülmüş adres ve portlar (40001–40004) ile çift yönlü sayaçlar (231/232, 298/299) okunur.
+
+**Linux (softflowd)**
+
+```bash
+softflowd -i eth0 -n 192.0.2.10:2055 -v 9
+```
+
+Şablonlu protokollerde (v9 / IPFIX) cihaz şablonları gönderene kadar gelen veri paketleri çözülemez ve atlanır; bu, açılıştan sonraki ilk dakikalarda normaldir.
+
+## Dosya yapısı ve biçimler
+
+```
+logs/
+  .chain_state.json            # zincirin son hash'i (yeniden başlatmalar için)
+  2026/03/06/
+    14.log                     # yazılmakta olan saat
+archive/
+  2026/03/06/
+    netio-01_2026030613.zip    # 13.log, 13.log.meta, 13.log.tsq, 13.log.tsr
+```
+
+### Saatlik log (CSV)
+
+```
+time,src_ip,src_port,dst_ip,dst_port,proto,bytes,packets,nat_src_ip,nat_src_port,nat_dst_ip,nat_dst_port
+2026-03-06 13:00:01,192.168.1.10,51000,93.184.216.34,443,TCP,1500,3,203.0.113.5,40001,,
+2026-03-06 13:00:01,10.0.0.5,5353,1.1.1.1,53,UDP,61,1,,,,
+2026-03-06 13:00:02,2001:db8:1::10,50000,2a00:1450::5,443,TCP,800,4,,,,
+```
+
+- `time`, paketin sunucuya ulaştığı yerel saattir.
+- `proto` bilinen protokoller için ad (`TCP`, `UDP`, `ICMP`, `ICMPv6`), diğerleri için numaradır.
+- `nat_*` sütunları cihaz bir adres dönüşümü bildirdiyse doludur, aksi halde boştur. Cihazlar çoğu zaman NAT alanlarını her akış için gönderir (sıfır ya da özgün adresle); bunlar boş yazılır. Adres dönüştürülüp port bildirilmediyse yalnızca port sütunu boş kalır. NAT olay kayıtlarında `bytes` ve `packets` 0 olabilir.
+- NAT sütunları eklenmeden önceki sürümlerin yazdığı dosyalarda başlık ve satırlar 8 sütunludur. Program saat ortasında güncellenirse aynı dosyada iki biçim bir arada bulunabilir; web arayüzü ve `verify` her ikisini de okur.
+
+### `.meta`
+
+```json
+{
+  "version": 2,
+  "algorithm": "sha256-chain-v1",
+  "system_id": "netio-01",
+  "file": "13.log",
+  "prev_hash": "…önceki saatin hour_hash değeri…",
+  "hour_hash": "…bu dosyanın son hash'i…",
+  "records": 128734,
+  "timestamp": 1772805600
+}
+```
+
+### Arşiv
+
+Bir saat, zaman damgası alındıktan sonra tek bir ZIP dosyasına taşınır: `.log`, `.meta` ve sağlayıcıya göre `.tsq` + `.tsr` (FreeTSA) veya `.zd` (Zamane). Aynı saat için ikinci bir arşiv gerekirse (örneğin sistem saati geri alındıysa) mevcut arşive dokunulmaz, yeni arşiv `_2`, `_3` ekiyle oluşturulur.
+
+## Bütünlük ve doğrulama
+
+### Hash zinciri
+
+Bir dosyadaki her veri satırı (satır sonu karakteri olmadan) şöyle zincirlenir. İlk satır `time,` ile başlıyorsa başlıktır ve zincire girmez; veri satırları tarihle başladığından bu ayrım kesindir.
+
+```
+h(0) = prev_hash                      (önceki saatin hour_hash değeri; ilk dosyada 32 sıfır bayt)
+h(n) = SHA256( h(n-1) || satır(n) )
+hour_hash = h(son satır)
+```
+
+Bir dosyanın `prev_hash` değeri bir önceki dosyanın `hour_hash` değerine eşittir; bu sayede saatler arasında kayıp ya da araya eklenmiş dosya da fark edilir. Zaman damgası ise dosyanın tamamının SHA-256 özetini, güvenilir bir üçüncü tarafın imzasıyla belirli bir ana bağlar.
+
+### `verify` komutu
+
+```bash
+netio.logger verify /home/netio/archive/2026/03/06/netio-01_2026030613.zip
+netio.logger verify /home/netio/logs/2026/03/06/14.log
+netio.logger verify /home/netio/archive            # dizini tarar
+```
+
+```
+13.log  (archive/2026/03/06/netio-01_2026030613.zip)
+  chain      OK    128734 records, hour_hash 0c80d8df…
+  timestamp  OK    .tsr signed at 2026-03-06T11:00:02Z, signature verified (www.freetsa.org)
+
+1 file(s) checked, 0 failed
+```
+
+Herhangi bir kontrol başarısız olursa komut `1` ile çıkar. Eski sürümlerin yazdığı `.meta` dosyaları için zincir kontrolü uyarı olarak raporlanır, zaman damgası yine doğrulanır.
+
+### Bağımsız doğrulama
+
+Zinciri netio.logger'a güvenmeden, örneğin Python ile doğrulayabilirsiniz:
+
+```python
+import hashlib, json, sys
+
+log = sys.argv[1]
+meta = json.load(open(log + ".meta"))
+h, n = bytes.fromhex(meta["prev_hash"]), 0
+with open(log, "rb") as f:
+    for i, line in enumerate(f):
+        line = line[:-1] if line.endswith(b"\n") else line
+        if i == 0 and line.startswith(b"time,"):
+            continue
+        h, n = hashlib.sha256(h + line).digest(), n + 1
+print("OK" if h.hex() == meta["hour_hash"] and n == meta["records"] else "UYUŞMAZLIK")
+```
+
+FreeTSA zaman damgasını OpenSSL ile doğrulamak için:
+
+```bash
+curl -fsSO https://freetsa.org/files/cacert.pem
+curl -fsSO https://freetsa.org/files/tsa.crt
+openssl ts -verify -data 13.log -in 13.log.tsr -CAfile cacert.pem -untrusted tsa.crt
+```
+
+## Zaman damgası sağlayıcıları
+
+| Sağlayıcı | Gereksinim | Üretilen dosyalar |
+| :--- | :--- | :--- |
+| **FreeTSA** (varsayılan) | `https://freetsa.org` adresine çıkış | `.tsq`, `.tsr` |
+| **TÜBİTAK Kamu SM Zamane** | Kamu SM hesabı, Java 8+, Zamane istemci JAR dosyası | `.zd` |
+
+FreeTSA istekleri nonce ve sertifika talebiyle gönderilir; gelen yanıtın imzası, dosya özeti ve nonce değeri kaydedilmeden önce kontrol edilir. Sunucuya yalnızca dosyanın SHA-256 özeti gider, log içeriği gönderilmez.
+
+Zamane için: Kamu SM'nin sağladığı istemci ZIP dosyasındaki JAR'ı sunucuya kopyalayın ve `sudo bash setup.sh reconfigure` ile Zamane'yi seçin; script JAR'ı `/home/netio/zamane/` altına kopyalar ve gerekirse Java'yı kurar. Elle kurulumda JAR'ı servis kullanıcısının okuyabileceği bir yere koyun, Java'yı kurun ve web arayüzünde ⚙ → *TÜBİTAK Zamane* ya da `tsa-config` komutuyla JAR yolu, kullanıcı adı, şifre ve sunucu adresini girin. Kurulumu `test_zamane.sh` ile önceden deneyebilirsiniz. Zamane istemcisi şifreyi komut satırı parametresi olarak aldığından, çalıştığı sırada şifre sunucudaki diğer kullanıcılara `ps` çıktısında görünebilir.
+
+## Saklama süresi
+
+`RETENTION_DAYS` sıfırdan büyükse, arşiv dizinindeki gün klasörleri (`archive/YYYY/MM/DD`) klasör adındaki tarihe göre o kadar günden eskiyse silinir. Kontrol açılışta ve 6 saatte bir yapılır. Yalnızca `.zip` arşivleri ve yarım kalmış geçici dosyalar silinir; klasörde başka bir dosya varsa klasör bırakılır. İmzalanmayı bekleyen dosyalar (`logs/`) hiçbir zaman silinmez. Silinen arşivler `netio_archives_deleted_total` metriğiyle sayılır.
+
+5651 sayılı Kanun kapsamındaki yönetmelikler trafik kayıtlarının en az 1 yıl, erişim sağlayıcılar için en fazla 2 yıl saklanmasını öngörür; kurulum scripti bu nedenle 730 gün önerir ve 365 günden kısa değerler için uyarır. Yükümlülüğünüzün ayrıntısı için güncel mevzuatı kontrol edin ve gerekiyorsa hukuki danışmanlık alın. Varsayılan değer `0`'dır; elle kurulumda arşivler siz ayarlamadıkça silinmez.
+
+## Web arayüzü ve API
+
+Web arayüzü `https://SUNUCU:WEB_PORT` (TLS ayarlıysa) veya `http://SUNUCU:WEB_PORT` adresindedir ve kurulumda belirlenen kullanıcı adı ve şifreyle (HTTP Basic) açılır. Ekran görüntülerindeki veriler örnektir; yalnızca dokümantasyon için ayrılmış adresler kullanılmıştır.
+
+### Kayıt sorgulama
+
+Tarih ve saati seçip **Sorgula**'ya basın. O saatin kayıtları zaman sırasıyla, sayfa başına 50–500 satır olarak listelenir. Saat henüz kapanmadıysa o ana kadar yazılmış kayıtlar gösterilir; arşivlenmiş saatler imzalı ZIP içinden okunur.
+
+| Sütun | İçerik |
+| :--- | :--- |
+| Zaman | Akışın sunucuya ulaştığı an (sunucu saati) |
+| Kaynak IP / K. Port | Akışı başlatan uç; NAT varsa iç (özel) adres |
+| Hedef IP / H. Port | Karşı uç |
+| Protokol | TCP, UDP, ICMP, ICMPv6 veya protokol numarası |
+| Boyut / Paket | Akıştaki bayt ve paket sayısı |
+| NAT Kaynak / NAT Hedef | Cihazın bildirdiği NAT sonrası adres ve port; dönüşüm yoksa `–` |
+
+**İmzalı Log Dosyasını İndir** seçili saatin ZIP arşivini (log, `.meta` ve zaman damgası dosyaları) indirir. Arşiv, saat kapanıp zaman damgası alındıktan sonra oluşur; henüz yoksa sayfada açıklama gösterilir. İndirilen arşiv [`verify`](#verify-komutu) komutuyla doğrulanabilir.
+
+### Filtreler
+
+Kaynak, hedef ve NAT alanlarında tek bir IP veya CIDR blok (IPv4 ya da IPv6) ve port verilebilir; filtreler birlikte uygulanır. **NAT IP** ve **NAT Port**, NAT sonrası kaynak ya da hedef uç noktasından biriyle eşleşen kayıtları bulur. Tipik kullanım, bir şikâyette bildirilen genel IP ve port ile o anda bu bağlantıyı kullanan iç adresi bulmaktır:
+
+![NAT IP ve port ile filtrelenmiş sorgu: 203.0.113.6:64519 adresini kullanan iç istemci](docs/images/web-nat-filtre.png)
+
+### Zaman damgası ayarları
+
+Sağ üstteki ⚙ düğmesi zaman damgası sağlayıcısını (FreeTSA veya TÜBİTAK Zamane) ve Zamane bilgilerini değiştirmenizi sağlar. Kayıtlı şifre ekranda gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur.
+
+<img src="docs/images/web-tsa-ayarlari.png" alt="TSA imzalama ayarları penceresi, TÜBİTAK Zamane seçili" width="420">
+
+### API
+
+Tüm uç noktalar HTTP Basic kimlik doğrulaması gerektirir.
+
+| Uç nokta | Açıklama |
+| :--- | :--- |
+| `GET /api/logs?date=YYYY/MM/DD&hour=HH` | Bir saatin kayıtları. İsteğe bağlı: `src_ip`, `dst_ip`, `nat_ip` (IP veya CIDR, IPv4/IPv6), `src_port`, `dst_port`, `nat_port`, `page`, `page_size` (en çok 500). `nat_ip`/`nat_port`, NAT sonrası kaynak veya hedef uç noktasından biriyle eşleşen kayıtları döner |
+| `GET /api/download?date=YYYY/MM/DD&hour=HH` | O saatin imzalı ZIP arşivi |
+| `GET /api/tsa-settings` | Zaman damgası ayarları (şifre maskelenir) |
+| `POST /api/tsa-settings` | Zaman damgası ayarlarını kaydeder (`Content-Type: application/json`) |
+
+Sorgular önce log dizinine, saat arşivlendiyse ZIP arşivine bakar. Dosyalar akış halinde okunduğundan büyük saatlik dosyalarda da bellekte yalnızca istenen sayfa tutulur. Her sorgu ve arşiv indirme işlemi, kullanıcı adı ve istemci adresiyle birlikte uygulama loguna yazılır.
+
+## Metrikler ve izleme
+
+`http://SUNUCU:8081/health` sürüm, çalışma süresi, bellek ve ayar özetini JSON olarak döner. `http://SUNUCU:8081/metrics` Prometheus metriklerini sunar. Kurulum scripti bu portu varsayılan olarak yalnızca `127.0.0.1` üzerinde açar (`METRICS_BIND`).
+
+| Metrik | Açıklama |
+| :--- | :--- |
+| `netio_packets_received_total` | Alınan UDP paketleri |
+| `netio_packets_dropped_total{reason}` | Çözülmeden atılan paketler (`not_allowed`, `queue_full`) |
+| `netio_flows_logged_total` | Diske yazılan akışlar |
+| `netio_decode_errors_total` | Çözümleme hataları |
+| `netio_records_dropped_total{reason}` | Yazılmayan akışlar (`invalid_address`: eksik, sıfır, multicast veya karışık aileli adres; `ipv6_disabled`; `empty_flow`: sayaç ve NAT bilgisi yok) |
+| `netio_write_errors_total` | Dosya yazma hataları |
+| `netio_timestamps_total{result}` | Zaman damgası istekleri (`success`, `failure`) |
+| `netio_archives_total{result}` | Arşivleme işlemleri |
+| `netio_archives_deleted_total` | Saklama süresi dolduğu için silinen arşivler |
+| `netio_pending_files` | İmzalanıp arşivlenmeyi bekleyen dosyalar |
+
+Uyarı için öneriler: `netio_flows_logged_total` artmıyorsa (cihaz akış göndermiyor), `netio_pending_files` 2'nin üzerindeyse (zaman damgası alınamıyor) veya `netio_write_errors_total` artıyorsa (disk dolu).
+
+## Güvenlik önerileri
+
+- **Exporter listesi:** UDP 2055'e ulaşabilen herkes sahte kayıt gönderebilir. `ALLOWED_EXPORTERS` ile yalnızca kendi cihazlarınızı kabul edin ve portu güvenlik duvarında kısıtlayın.
+- **HTTPS:** Basic kimlik doğrulama bilgileri düz HTTP'de şifrelenmeden gider. `WEB_TLS_CERT`/`WEB_TLS_KEY` ile HTTPS'i açın (kurulum scripti varsayılan olarak açar) ve arayüzü yalnızca yönetim ağından erişilebilir yapın.
+- **Metrik portu:** `/metrics` ve `/health` kimlik doğrulaması istemez; `METRICS_BIND=127.0.0.1` kullanın veya portu yalnızca Prometheus sunucusuna açın.
+- **Şifre:** Web şifresini `WEB_PASS_FILE` ile bir dosyadan verin; komut satırı parametreleri `ps` çıktısında görünür.
+- **Yedekleme:** `archive/` dizinini düzenli olarak başka bir ortama yedekleyin.
+- **Saat senkronizasyonu:** Kayıt zamanları sunucu saatinden alınır; NTP (ör. `systemd-timesyncd` veya `chrony`) etkin olmalıdır. Kurulum scripti bunu kontrol eder.
+
+## Lisanslı sürümden geçiş
+
+netio.logger daha önce lisans anahtarıyla dağıtılıyordu. Açık kaynak sürümde lisans kontrolü tamamen kaldırılmıştır.
+
+**Kurulum scriptiyle (önerilen):** Eski kurulumun bulunduğu sunucuda `sudo bash setup.sh update` çalıştırın (veya hızlı kurulum komutunu tekrar çalıştırın). Script eski servisi tanır ve:
+
+- Servis dosyasının `ExecStart` satırındaki parametreleri (`-system_id`, `-web_port`, `-web_user`, `-web_pass`, `-worker_count` vb.) ve `Environment=` satırlarını okuyup `/etc/netio-logger/config.env` dosyasına taşır; `-license` parametresi atılır. Web kullanıcı adı ve şifresi korunur.
+- Programı `/usr/local/bin` altına kurar, servisi root yerine `netio` kullanıcısıyla çalışacak şekilde yeniden yazar ve mevcut log/arşiv dosyalarının sahipliğini bu kullanıcıya devreder.
+- Yeni sürüm sağlıklı başlarsa eski programı ve `license_cache.json` dosyasını siler; başlamazsa eski kurulumu olduğu gibi geri yükler. Yedekler `/var/backups/netio-logger/` altındadır.
+- Davranışı değiştirmemek için portlar aynı kalır, HTTPS ve saklama süresi kapalı başlar; açmak için `sudo bash setup.sh reconfigure` çalıştırın.
+
+**Elle kurulumda:**
+
+- `-license` parametresi artık yoktur ve verilirse uygulama başlamaz; `ExecStart` satırından kaldırın.
+- `license_cache.json` dosyası artık kullanılmaz, silebilirsiniz.
+
+**Her iki durumda:**
+
+- `.meta` biçimi değişti (sürüm 2). Eski `.meta` dosyalarındaki zincir yeniden hesaplanamıyordu; `verify` bunları uyarı olarak raporlar, zaman damgalarını yine doğrular.
+- Dosyalar artık yalnızca zaman damgası alındıktan sonra arşivlenir.
+- Mevcut log ve arşiv dizinleri olduğu gibi kullanılmaya devam eder; eski 8 sütunlu log dosyaları okunur ve doğrulanır.
+
+## Geliştirme
+
+```
+main.go                 parametreler, servislerin başlatılması/durdurulması, verify / tsa-config / -check-config
+setup.sh                kurulum ve yönetim scripti
+internal/collector      UDP alımı, NetFlow v5/v9 ve IPFIX çözümleme, exporter başına şablonlar
+internal/writer         saatlik dosyalar, hash zinciri, çökme sonrası kurtarma
+internal/chain          zincir algoritması ve .meta biçimi
+internal/tsa            FreeTSA (RFC 3161) ve Zamane istemcileri
+internal/worker         zaman damgası → arşiv hattı (finalizer), ZIP arşivleyici, saklama süresi
+internal/verify         çevrimdışı doğrulama
+internal/viewer         web arayüzü için akış halinde okuma ve filtreleme
+internal/webserver      web arayüzü, JSON API ve gömülü statik dosyalar
+internal/config         ortam değişkenleri, parametreler ve TSA ayarları
+internal/metrics        Prometheus metrikleri
+```
+
+```bash
+go vet ./...
+go test ./...
+shellcheck setup.sh
+```
+
+Yeni sürüm yayımlamak için `v1.2.3` biçiminde bir etiket gönderin; GitHub Actions Linux (amd64, arm64) ve Windows (amd64) binary'lerini `checksums.txt` ile birlikte yayımlar:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+Katkılar memnuniyetle karşılanır. Lütfen değişikliklerinizi testlerle birlikte gönderin ve `gofmt` uygulayın. Gönderilen katkılar, Apache License 2.0'ın 5. maddesi gereği aynı lisansla kabul edilir.
+
+README'deki ekran görüntüleri yalnızca dokümantasyon adresleri (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`) içeren örnek verilerle hazırlanmıştır. Gerçek trafik kayıtları kişisel veri içerdiğinden depoya veya ekran görüntülerine asla eklenmemelidir.
+
+## Bilinen sınırlamalar
+
+- Kayıt zamanı, akışın cihazdaki başlangıç/bitiş zamanı değil, paketin sunucuya ulaştığı andır.
+- NAT bilgisi yalnızca cihaz gönderirse kaydedilir; cihazınızın NAT sonrası alanları (veya NAT olaylarını) dışa aktardığından emin olun.
+- Üreticiye özel (enterprise) IPFIX alanları okunmaz; Cisco ASA NSEL alanları NetFlow v9 üzerinden desteklenir.
+- NAT olay kayıtlarının türü (dönüşüm oluşturma/silme) ayrı bir sütun olarak yazılmaz; her olay ayrı bir satırdır.
+- Güncelleme ve yeniden başlatma sırasında birkaç saniye boyunca gelen UDP paketleri kaydedilemez.
+- TLS sertifikası yenilendiğinde servisin yeniden başlatılması gerekir (Let's Encrypt için kurulum scriptinin kancası bunu yapar).
+
+## Yasal uyarı
+
+Bu yazılım 5651 sayılı Kanun ve ilgili yönetmeliklerdeki kayıt tutma yükümlülüklerini yerine getirmeye **yardımcı olmak** amacıyla geliştirilmiştir; tek başına hukuki uyumluluk garantisi vermez. Hangi kayıtların, ne kadar süreyle ve hangi biçimde tutulması gerektiği kurumunuzun durumuna göre değişebilir; bu konuda hukuki danışmanlık alın. Yazılım, [LICENSE](LICENSE) dosyasında belirtildiği üzere hiçbir garanti olmaksızın sunulmaktadır.
+
+## Lisans
+
+Copyright 2026 Alptekin Sünnetci
+
+netio.logger [Apache License 2.0](LICENSE) ile lisanslanmıştır. Ticari kullanım dahil olmak üzere kullanabilir, değiştirebilir ve dağıtabilirsiniz. Yazılımı veya ondan türetilmiş bir çalışmayı (kaynak kod ya da binary olarak, değiştirilmiş veya değiştirilmemiş) dağıtırken:
+
+- [LICENSE](LICENSE) dosyasının bir kopyasını verin,
+- [NOTICE](NOTICE) dosyasındaki atıf metnini (*Alptekin Sünnetci* adı ve proje adresi) dağıtımınıza ekleyin,
+- kaynak dosyalarındaki telif ve lisans başlıklarını silmeyin,
+- değiştirdiğiniz dosyalarda değişiklik yaptığınızı belirtin.
+
+Lisans, proje adını veya yazarın adını marka olarak kullanma hakkı vermez; bu adlar yalnızca yazılımın kaynağını belirtmek için kullanılabilir. Yazılım hiçbir garanti olmaksızın sunulur; ayrıntılar için lisans metnine bakın.

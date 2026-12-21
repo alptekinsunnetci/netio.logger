@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<!-- Copyright 2026 Alptekin Sünnetci · SPDX-License-Identifier: Apache-2.0 -->
+<html lang="tr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>netio.logger | 5651 Log Yönetim Sistemi</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <div class="glass-container">
+        <header>
+            <div class="logo">
+                <span class="logo-text"><span class="accent">Net</span>IO</span>
+                <span class="logo-sub">5651 Log Yönetim Sistemi</span>
+            </div>
+            <div class="header-right">
+                <div class="status">
+                    <span class="pulse"></span> Bağlı
+                </div>
+                <button id="settings-btn" class="btn-settings" title="TSA Ayarları">&#9881;</button>
+            </div>
+        </header>
+
+        <main>
+            <section class="search-panel">
+                <div class="panel-header">
+                    <span class="panel-icon">&#128269;</span> Sorgu
+                </div>
+                <div class="search-row">
+                    <div class="control-group">
+                        <label>Tarih</label>
+                        <input type="date" id="date-picker">
+                    </div>
+                    <div class="control-group">
+                        <label>Saat</label>
+                        <select id="hour-picker">
+                            <!-- JS ile doldurulur -->
+                        </select>
+                    </div>
+                    <button id="fetch-btn">
+                        <span class="btn-icon">&#9654;</span> Sorgula
+                    </button>
+                    <button id="download-btn" class="btn-download">
+                        <span class="btn-icon">&#11015;</span> İmzalı Log Dosyasını İndir
+                    </button>
+                </div>
+            </section>
+
+            <section class="filters">
+                <div class="panel-header">
+                    <span class="panel-icon">&#9881;</span> Filtreler
+                </div>
+                <div class="filter-row">
+                    <div class="control-group">
+                        <label>Kaynak IP</label>
+                        <input type="text" id="filter-src-ip" placeholder="192.168.1.1 veya 10.0.0.0/24">
+                    </div>
+                    <div class="control-group">
+                        <label>Kaynak Port</label>
+                        <input type="number" id="filter-src-port" placeholder="443" min="0" max="65535">
+                    </div>
+                    <div class="control-group">
+                        <label>Hedef IP</label>
+                        <input type="text" id="filter-dst-ip" placeholder="10.0.0.1 veya 10.0.0.0/24">
+                    </div>
+                    <div class="control-group">
+                        <label>Hedef Port</label>
+                        <input type="number" id="filter-dst-port" placeholder="80" min="0" max="65535">
+                    </div>
+                    <div class="control-group">
+                        <label title="NAT sonrası (dönüştürülmüş) adres; kaynak veya hedef tarafında aranır">NAT IP</label>
+                        <input type="text" id="filter-nat-ip" placeholder="203.0.113.5 veya /24">
+                    </div>
+                    <div class="control-group">
+                        <label title="NAT sonrası (dönüştürülmüş) port">NAT Port</label>
+                        <input type="number" id="filter-nat-port" placeholder="40001" min="0" max="65535">
+                    </div>
+                    <button id="filter-search-btn">
+                        <span class="btn-icon">&#9654;</span> Ara
+                    </button>
+                </div>
+            </section>
+
+            <section class="log-container">
+                <div id="result-info" class="result-info hidden"></div>
+                <div class="table-wrapper">
+                    <table id="log-table">
+                        <thead>
+                            <tr>
+                                <th>Zaman</th>
+                                <th>Kaynak IP</th>
+                                <th>K. Port</th>
+                                <th>Hedef IP</th>
+                                <th>H. Port</th>
+                                <th>Protokol</th>
+                                <th>Boyut</th>
+                                <th>Paket</th>
+                                <th title="NAT sonrası kaynak adresi ve portu">NAT Kaynak</th>
+                                <th title="NAT sonrası hedef adresi ve portu">NAT Hedef</th>
+                            </tr>
+                        </thead>
+                        <tbody id="log-body">
+                            <tr>
+                                <td colspan="10" class="placeholder">Kayıtları görüntülemek için tarih ve saat seçin...
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div id="pagination" class="pagination hidden">
+                    <div class="page-info">
+                        <span id="page-info-text"></span>
+                    </div>
+                    <div class="page-controls">
+                        <button id="page-first" class="page-btn" title="İlk Sayfa">&laquo;</button>
+                        <button id="page-prev" class="page-btn" title="Önceki">&lsaquo;</button>
+                        <div id="page-numbers" class="page-numbers"></div>
+                        <button id="page-next" class="page-btn" title="Sonraki">&rsaquo;</button>
+                        <button id="page-last" class="page-btn" title="Son Sayfa">&raquo;</button>
+                    </div>
+                    <div class="page-size-group">
+                        <label>Satır:</label>
+                        <select id="page-size">
+                            <option value="50">50</option>
+                            <option value="100" selected>100</option>
+                            <option value="200">200</option>
+                            <option value="500">500</option>
+                        </select>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <footer>
+            netio.logger &middot; 5651 Log Yönetim Sistemi &middot; &copy; 2026 Alptekin Sünnetci &middot;
+            <a target="_blank" rel="noopener noreferrer" href="https://www.apache.org/licenses/LICENSE-2.0">Apache 2.0</a> &middot;
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/alptekinsunnetci/netio.logger">GitHub</a>
+        </footer>
+    </div>
+
+    <div id="loading" class="hidden">
+        <div class="loading-content">
+            <div class="spinner"></div>
+            <span class="loading-text">Kayıtlar yükleniyor...</span>
+        </div>
+    </div>
+
+    <div id="settings-modal" class="modal hidden">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>&#9881; TSA İmzalama Ayarları</h3>
+                <button id="settings-close" class="btn-modal-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="control-group">
+                    <label>Zaman Damgası Sağlayıcısı</label>
+                    <select id="tsa-provider">
+                        <option value="freetsa">FreeTSA (Ücretsiz)</option>
+                        <option value="zamane">TÜBİTAK Zamane</option>
+                    </select>
+                    <div class="hint">Her saatlik dosya, saat kapandığında imzalanır ve ardından arşivlenir. Değişiklik bir sonraki dosyadan itibaren geçerlidir.</div>
+                </div>
+                <div id="zamane-fields" class="zamane-fields hidden">
+                    <div class="zamane-info">
+                        <div class="info-title">Zamane Kurulum Talimatları</div>
+                        <ol>
+                            <li><a href="https://yazilim.kamusm.gov.tr/sites/all/modules/pubdlcnt/pubdlcnt.php?fid=114" target="_blank" rel="noopener noreferrer">Zamane İstemci ZIP</a> dosyasını indirin</li>
+                            <li>ZIP içindeki JAR dosyasını sunucuya çıkartın (örn: <code>/home/netio/zamane/tss-client-console.jar</code>)</li>
+                            <li>Sunucuda <strong>Java 1.8.x</strong> kurulu olmalıdır</li>
+                        </ol>
+                    </div>
+                    <div class="control-group">
+                        <label>JAR Dosya Yolu</label>
+                        <input type="text" id="zamane-jar" placeholder="/home/netio/zamane/tss-client-console.jar">
+                    </div>
+                    <div class="control-group">
+                        <label>Kullanıcı Adı</label>
+                        <input type="text" id="zamane-user" placeholder="kullanici_adi">
+                    </div>
+                    <div class="control-group">
+                        <label>Şifre</label>
+                        <input type="password" id="zamane-pass" placeholder="şifre" autocomplete="new-password">
+                    </div>
+                    <div class="zamane-row">
+                        <div class="control-group grow">
+                            <label>Sunucu URL</label>
+                            <input type="text" id="zamane-server" placeholder="http://zd.kamusm.gov.tr">
+                        </div>
+                        <div class="control-group port">
+                            <label>Port</label>
+                            <input type="text" id="zamane-port" placeholder="80" value="80">
+                        </div>
+                    </div>
+                </div>
+                <div id="tsa-save-result" class="result-info hidden"></div>
+            </div>
+            <div class="modal-footer">
+                <button id="tsa-save-btn">Kaydet</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+
+</html>

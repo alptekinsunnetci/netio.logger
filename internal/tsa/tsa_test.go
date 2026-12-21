@@ -1,0 +1,128 @@
+// Copyright 2026 Alptekin Sünnetci
+// SPDX-License-Identifier: Apache-2.0
+
+package tsa
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/digitorus/timestamp"
+)
+
+// testTSA is a minimal RFC 3161 server.
+func testTSA(t *testing.T, tamper func(*timestamp.Timestamp)) *httptest.Server {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "Test TSA"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := x509.ParseCertificate(der)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		req, err := timestamp.ParseRequest(body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		ts := &timestamp.Timestamp{
+			HashAlgorithm:     req.HashAlgorithm,
+			HashedMessage:     req.HashedMessage,
+			Time:              time.Now(),
+			Nonce:             req.Nonce,
+			Policy:            asn1.ObjectIdentifier{1, 2, 3, 4, 1},
+			AddTSACertificate: req.Certificates,
+		}
+		if tamper != nil {
+			tamper(ts)
+		}
+		resp, err := ts.CreateResponse(cert, key)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/timestamp-reply")
+		w.Write(resp)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestRFC3161(t *testing.T) {
+	srv := testTSA(t, nil)
+	path := filepath.Join(t.TempDir(), "10.log")
+	os.WriteFile(path, []byte("hello\n"), 0o644)
+
+	if HasTimestamp(path) {
+		t.Fatal("unsigned file reported as signed")
+	}
+	if err := rfc3161(context.Background(), srv.URL, path); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{".tsq", ".tsr"} {
+		if _, err := os.Stat(path + ext); err != nil {
+			t.Fatalf("%s missing", ext)
+		}
+	}
+	data, _ := os.ReadFile(path + ".tsr")
+	ts, err := timestamp.ParseResponse(data)
+	if err != nil || len(ts.Certificates) == 0 || ts.HashAlgorithm != crypto.SHA256 {
+		t.Fatalf("stored response: %v", err)
+	}
+	if !HasTimestamp(path) {
+		t.Fatal("signed file not recognised")
+	}
+	os.WriteFile(path, []byte("changed\n"), 0o644)
+	if HasTimestamp(path) {
+		t.Fatal("timestamp of changed file accepted")
+	}
+}
+
+func TestRFC3161RejectsBadResponses(t *testing.T) {
+	for name, tamper := range map[string]func(*timestamp.Timestamp){
+		"wrong hash":  func(ts *timestamp.Timestamp) { ts.HashedMessage = make([]byte, 32) },
+		"wrong nonce": func(ts *timestamp.Timestamp) { ts.Nonce = big.NewInt(42) },
+	} {
+		srv := testTSA(t, tamper)
+		path := filepath.Join(t.TempDir(), "10.log")
+		os.WriteFile(path, []byte("hello\n"), 0o644)
+		if err := rfc3161(context.Background(), srv.URL, path); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if _, err := os.Stat(path + ".tsr"); err == nil {
+			t.Errorf("%s: .tsr written", name)
+		}
+	}
+}
+
+func TestZamaneZdCountsAsTimestamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "10.log")
+	os.WriteFile(path, []byte("x"), 0o644)
+	os.WriteFile(path+".zd", []byte("token"), 0o644)
+	if !HasTimestamp(path) {
+		t.Fatal(".zd not recognised")
+	}
+}
