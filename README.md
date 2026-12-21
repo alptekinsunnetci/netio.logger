@@ -495,7 +495,7 @@ go test ./...
 shellcheck setup.sh
 ```
 
-Yeni sürüm yayımlamak için `v1.2.3` biçiminde bir etiket gönderin; GitHub Actions Linux (amd64, arm64) ve Windows (amd64) binary'lerini `checksums.txt` ile birlikte yayımlar:
+Yeni sürüm yayımlamak için önce [CHANGELOG.md](CHANGELOG.md) dosyasına `## [1.2.3] - YYYY-AA-GG` başlıklı bir bölüm ekleyin (sürüm notları oradan alınır), ardından `v1.2.3` biçiminde bir etiket gönderin. GitHub Actions Linux (amd64, arm64) ve Windows (amd64) binary'lerini `checksums.txt`, `LICENSE`, `NOTICE` ve bağımlılık lisanslarını içeren `THIRD_PARTY_NOTICES.txt` ile birlikte yayımlar:
 
 ```bash
 git tag v1.0.0 && git push origin v1.0.0

@@ -2,6 +2,7 @@ name: Release
 
 # Push a tag such as v1.0.0 to publish binaries. setup.sh downloads
 # netio.logger-linux-<arch> and checksums.txt from the latest release.
+# Release notes are taken from the matching section of CHANGELOG.md.
 on:
   push:
     tags: ["v*"]
@@ -28,8 +29,27 @@ jobs:
               -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
               -o "dist/netio.logger-${os}-${arch}${ext}" .
           done
-          cd dist && sha256sum * > checksums.txt && cat checksums.txt
+      - name: License files
+        run: |
+          bash .github/scripts/third_party_notices.sh > dist/THIRD_PARTY_NOTICES.txt
+          cp LICENSE NOTICE dist/
+      - name: Checksums
+        run: cd dist && sha256sum * > checksums.txt && cat checksums.txt
+      - name: Release notes
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '
+            /^## / { if (found) exit; found = index($0, "[" v "]") > 0; next }
+            found' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::warning::CHANGELOG.md has no section for ${GITHUB_REF_NAME}"
+          fi
+          cat notes.md
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          if [ -s notes.md ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+          fi
