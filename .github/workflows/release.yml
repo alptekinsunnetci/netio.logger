@@ -16,10 +16,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The toolchain directive in go.mod pins the Go release the binaries
-      # are built with; keep it on a supported, patched version.
+      # are built with; keep it on a supported, patched version. setup-go
+      # reads only the go directive, so install that toolchain explicitly.
+      - name: Go version from go.mod
+        id: go
+        run: |
+          v=$(sed -n 's/^toolchain go//p' go.mod)
+          echo "version=${v:-$(sed -n 's/^go //p' go.mod)}" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.go.outputs.version }}
       - run: go version
       - run: go test ./...
       - name: Build

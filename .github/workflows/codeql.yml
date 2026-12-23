@@ -27,10 +27,18 @@ jobs:
             build-mode: none
     steps:
       - uses: actions/checkout@v4
+      # setup-go reads only the go directive; install the toolchain go.mod
+      # pins instead, so builds and govulncheck use the same patched release.
+      - name: Go version from go.mod
+        id: go
+        if: matrix.language == 'go'
+        run: |
+          v=$(sed -n 's/^toolchain go//p' go.mod)
+          echo "version=${v:-$(sed -n 's/^go //p' go.mod)}" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         if: matrix.language == 'go'
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.go.outputs.version }}
       - uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
