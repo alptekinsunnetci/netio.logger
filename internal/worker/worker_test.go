@@ -147,6 +147,10 @@ func TestFinalizer(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(day, "sys_2026022211.zip")); err == nil {
 		t.Fatal("unsigned file was archived")
 	}
+	if st := f.Status(); st.LastTimestampErr != "tsa down" || st.LastFailure.IsZero() || st.Archived != 1 ||
+		st.Timestamped != 1 || st.LastArchive.IsZero() || st.LastSweep.IsZero() {
+		t.Fatalf("status while the TSA is down: %+v", st)
+	}
 
 	mu.Lock()
 	tsaDown = false
@@ -160,6 +164,9 @@ func TestFinalizer(t *testing.T) {
 	}
 	if got := zipNames(t, filepath.Join(day, "sys_2026022211.zip")); len(got) != 3 {
 		t.Fatalf("archive contains %v", got)
+	}
+	if st := f.Status(); st.LastTimestampErr != "" || st.Archived != 2 || st.LastArchivedFile != failing {
+		t.Fatalf("status after recovery: %+v", st)
 	}
 }
 

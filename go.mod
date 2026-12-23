@@ -1,11 +1,14 @@
 module github.com/alptekinsunnetci/netio.logger
 
-go 1.24.3
+go 1.26.0
+
+toolchain go1.27.5
 
 require (
 	github.com/digitorus/timestamp v0.0.0-20250524132541-c45532741eea
 	github.com/prometheus/client_golang v1.23.2
 	github.com/tehmaze/netflow v0.0.0-20240303214733-8c13bb004068
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -19,6 +22,5 @@ require (
 	github.com/prometheus/common v0.66.1 // indirect
 	github.com/prometheus/procfs v0.16.1 // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
-	golang.org/x/sys v0.35.0 // indirect
 	google.golang.org/protobuf v1.36.8 // indirect
 )

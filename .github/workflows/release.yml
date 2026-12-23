@@ -15,9 +15,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The toolchain directive in go.mod pins the Go release the binaries
+      # are built with; keep it on a supported, patched version.
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - run: go version
       - run: go test ./...
       - name: Build
         run: |
@@ -28,6 +31,18 @@ jobs:
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
               -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
               -o "dist/netio.logger-${os}-${arch}${ext}" .
+          done
+      - name: Vulnerability check
+        # Fails the release if a binary contains a known vulnerability in the
+        # Go standard library or a dependency (fixed by a newer toolchain or
+        # module version).
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          for bin in dist/netio.logger-*; do
+            echo "== $bin"
+            "$(go env GOPATH)/bin/govulncheck" -mode=binary "$bin"
           done
       - name: License files
         run: |

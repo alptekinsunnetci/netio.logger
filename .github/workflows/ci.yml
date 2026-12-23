@@ -21,7 +21,26 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build ./...
+      - name: Web UI scripts
+        run: |
+          for f in $(find internal/webserver/static -name '*.js'); do
+            node --input-type=module --check < "$f" || { echo "syntax error in $f"; exit 1; }
+          done
       - name: setup.sh
         run: |
           bash -n setup.sh
           shellcheck -s bash setup.sh
+
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        # Build the tool with the toolchain from go.mod, so it can load that
+        # release's standard library.
+        env:
+          GOTOOLCHAIN: local
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

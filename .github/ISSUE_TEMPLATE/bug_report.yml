@@ -1,0 +1,53 @@
+name: Hata bildirimi
+description: Beklendiği gibi çalışmayan bir şeyi bildirin
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Bildirdiğiniz için teşekkürler. **Güvenlik açıklarını burada değil, SECURITY.md dosyasındaki yolla gizli bildirin.**
+
+        **Gerçek trafik kayıtlarını, log dosyalarını, arşivleri veya bunları gösteren ekran görüntülerini eklemeyin**; bunlar kişisel veridir. Örnek gerekiyorsa yalnızca dokümantasyon adreslerini (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32) kullanın.
+  - type: input
+    id: version
+    attributes:
+      label: Sürüm
+      description: "`netio.logger -version` çıktısı"
+      placeholder: netio.logger v1.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Ortam
+      description: İşletim sistemi, kurulum yöntemi (kurulum scripti / elle) ve ağ cihazı (marka, model, NetFlow v5/v9/IPFIX)
+      placeholder: Ubuntu 24.04, kurulum scripti, FortiGate 100F (IPFIX)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Ne oldu?
+      description: Ne yaptınız, ne bekliyordunuz, ne oldu?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Yeniden üretme adımları
+      placeholder: |
+        1. ...
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Uygulama logu
+      description: "`journalctl -u netio-logger -n 100` çıktısının ilgili kısmı. Paylaşmadan önce IP adreslerini ve kullanıcı adlarını maskeleyin."
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Kontrol
+      options:
+        - label: Bu bildirimde gerçek trafik kaydı veya kişisel veri yok.
+          required: true

@@ -8,7 +8,7 @@
 
 Tek bir statik Go binary'si olarak çalışır; veritabanı veya ek servis gerektirmez. Kayıtları aramak ve imzalı arşivleri indirmek için yerleşik bir web arayüzü ve Prometheus metrikleri sunar.
 
-![netio.logger web arayüzü: bir saatin kayıtları, NAT sütunları ve sayfalama](docs/images/web-sorgu.png)
+![netio.logger web arayüzü: kayıt arama, NAT sütunları ve sayfalama](docs/images/web-arama.png)
 
 > **English:** netio.logger is a single-binary NetFlow v5/v9 and IPFIX collector that writes flows to hourly CSV files, protects every file with a SHA-256 hash chain and an RFC 3161 trusted timestamp (FreeTSA or the Turkish Kamu SM Zamane service), archives signed hours as ZIP files and ships a web UI for searching them. It was built for the logging obligations of Turkish Law No. 5651. The documentation is in Turkish; code, logs and CLI output are in English.
 
@@ -45,7 +45,7 @@ Tek bir statik Go binary'si olarak çalışır; veritabanı veya ek servis gerek
 - **Dayanıklılık:** Düzgün kapanışta kuyruktaki tüm kayıtlar diske yazılır. Çökme veya elektrik kesintisinden sonra yarım kalan dosyalar ve zincir otomatik olarak kurtarılır.
 - **Doğrulama aracı:** `netio.logger verify` komutu log dosyalarını, arşivleri veya dizinleri çevrimdışı doğrular.
 - **Saklama süresi:** `RETENTION_DAYS` ile belirtilen günden eski arşivler otomatik silinir (varsayılan: kapalı).
-- **Web arayüzü:** Tarih/saat seçerek sorgulama, kaynak/hedef/NAT IP (CIDR destekli) ve port filtreleri, sayfalama, imzalı arşiv indirme ve TSA ayarları. HTTP Basic kimlik doğrulaması ile korunur; HTTPS yerleşiktir.
+- **Web arayüzü:** 24 saate kadar zaman aralığında arama (herhangi bir uçta IP/CIDR ve port, protokol, yöne göre filtreler), paylaşılabilir sorgu bağlantıları ve CSV dışa aktarma; saat saat arşiv takvimi, imzalı arşiv indirme ve tek tıkla doğrulama; akış hızı grafiği, exporter listesi ve uyarılar içeren durum sayfası; denetim kaydı ve TSA ayarları. Oturumlu giriş (kaba kuvvet korumalı), açık/koyu tema; HTTPS yerleşiktir.
 - **İzleme:** Prometheus metrikleri (`/metrics`) ve sağlık kontrolü (`/health`).
 - **Güvenlik:** Exporter izin listesi, CSP ve diğer güvenlik başlıkları, CSRF koruması, root olmadan ve sıkılaştırılmış systemd ayarlarıyla çalışan servis.
 - **Kurulum scripti:** Kurma, güncelleme (başarısızlıkta otomatik geri alma), yeniden yapılandırma, durum ve kaldırma; HTTPS sertifikası, NTP, güvenlik duvarı ve Zamane kurulumu dahil.
@@ -80,7 +80,7 @@ systemd kullanan Debian, Ubuntu ve RHEL ailesi (Rocky, AlmaLinux; `dnf`/`yum`) d
 
 ### Kaynaktan derleme
 
-Go 1.24 veya üstü gerekir.
+Go 1.26 veya üstü gerekir. Resmi sürümler `go.mod` dosyasındaki `toolchain` satırında belirtilen, güvenlik yamaları güncel Go sürümüyle derlenir; daha eski bir Go kuruluysa `go` komutu bu sürümü kendiliğinden indirir.
 
 ```bash
 git clone https://github.com/alptekinsunnetci/netio.logger.git
@@ -197,7 +197,7 @@ Parametrelerin alt çizgili eski yazımları (`-system_id`, `-work_count`, `-web
 
 ### Zaman damgası ayarları
 
-Zaman damgası sağlayıcısı web arayüzündeki ⚙ menüsünden veya komut satırından seçilir ve çalışma dizinindeki `tsa_settings.json` dosyasına (izin `0600`) kaydedilir. Değişiklik bir sonraki dosyadan itibaren geçerli olur; yeniden başlatma gerekmez.
+Zaman damgası sağlayıcısı web arayüzündeki [Ayarlar](#ayarlar) sayfasından veya komut satırından seçilir ve çalışma dizinindeki `tsa_settings.json` dosyasına (izin `0600`) kaydedilir. Değişiklik bir sonraki dosyadan itibaren geçerli olur; yeniden başlatma gerekmez.
 
 ```bash
 cd /home/netio
@@ -382,47 +382,114 @@ Zamane için: Kamu SM'nin sağladığı istemci ZIP dosyasındaki JAR'ı sunucuy
 
 ## Web arayüzü ve API
 
-Web arayüzü `https://SUNUCU:WEB_PORT` (TLS ayarlıysa) veya `http://SUNUCU:WEB_PORT` adresindedir ve kurulumda belirlenen kullanıcı adı ve şifreyle (HTTP Basic) açılır. Ekran görüntülerindeki veriler örnektir; yalnızca dokümantasyon için ayrılmış adresler kullanılmıştır.
+Web arayüzü `https://SUNUCU:WEB_PORT` (TLS ayarlıysa) veya `http://SUNUCU:WEB_PORT` adresindedir. Açık ve koyu temayı destekler, telefon ve tablette de kullanılabilir. Ekran görüntülerindeki veriler örnektir; yalnızca dokümantasyon için ayrılmış adresler kullanılmıştır.
 
-### Kayıt sorgulama
+### Giriş ve oturum
 
-Tarih ve saati seçip **Sorgula**'ya basın. O saatin kayıtları zaman sırasıyla, sayfa başına 50–500 satır olarak listelenir. Saat henüz kapanmadıysa o ana kadar yazılmış kayıtlar gösterilir; arşivlenmiş saatler imzalı ZIP içinden okunur.
+Arayüz, kurulumda belirlenen kullanıcı adı ve şifreyle giriş sayfasından açılır. Giriş başarılı olunca tarayıcıya `HttpOnly` ve `SameSite=Lax` (HTTPS'te ayrıca `Secure`) bir oturum çerezi verilir; şifre tarayıcıda saklanmaz.
+
+<img src="docs/images/web-giris.png" alt="Giriş sayfası" width="640">
+
+- Oturum 30 dakika işlem yapılmazsa ya da girişten 12 saat sonra kapanır. Durum sayfasının otomatik yenilemesi işlem sayılmaz; açık bırakılan bir sayfa da süre dolunca giriş sayfasına döner.
+- Aynı IP adresinden (IPv6'da aynı /64 bloğundan) 5 hatalı denemeden sonra giriş 30 saniye kilitlenir; her yeni hatada süre iki katına çıkar (en çok 15 dakika). Başarılı giriş sayacı sıfırlar. Kilit sırasında şifre denenmez; giriş sayfası kalan süreyi gösterir.
+- Betikler ve `curl` için HTTP Basic kimlik doğrulaması desteklenmeye devam eder; aynı kilitleme kuralları geçerlidir.
+- Girişler, çıkışlar, hatalı denemeler, sorgular, dışa aktarmalar, indirmeler, doğrulamalar ve ayar değişiklikleri kullanıcı adı ve istemci adresiyle denetim kaydına yazılır. Son 500 olay Durum sayfasında görünür; tamamı uygulama loguna (`journalctl -u netio-logger`) yazılır.
+
+### Kayıt arama
+
+![Kayıt arama: iki saatlik aralık, NAT sütunları ve sayfalama](docs/images/web-arama.png)
+
+Bir zaman aralığı seçin ve **Ara**'ya basın. Hızlı seçenekler son 15 dakikayı, 1, 6 veya 24 saati doldurur; başlangıç ve bitiş saniye hassasiyetinde de girilebilir. Tek sorguda en fazla 24 saat aranabilir. Aralıktaki saatlik dosyalar sırayla okunur; arşivlenmiş saatler imzalı ZIP içinden okunur. Tüm saatler sunucu saatidir.
+
+- **IP adresi**, kaynak, hedef veya NAT sonrası uçlardan herhangi biriyle eşleşir; tek adres ya da CIDR blok (IPv4 veya IPv6) olabilir. **Port** verilirse IP ile aynı uçta aranır. **Protokol** TCP, UDP, ICMP veya ICMPv6 ile sınırlar.
+- **Gelişmiş filtreler** yönü belirler: kaynak, hedef ve NAT için ayrı IP ve port. Tüm filtreler birlikte uygulanır.
+- Tablodaki bir IP adresine tıklamak, o adresle yeniden arar.
+- Sorgu adres çubuğunda tutulur (`#/search?from=…&to=…&ip=…`). **Bağlantı** düğmesiyle kopyalayıp paylaşabilir, tarayıcının geri ve ileri düğmeleriyle önceki sorgulara dönebilirsiniz.
+- **CSV indir**, eşleşen kayıtların tamamını log dosyalarıyla aynı 12 sütunlu biçimde indirir.
 
 | Sütun | İçerik |
 | :--- | :--- |
 | Zaman | Akışın sunucuya ulaştığı an (sunucu saati) |
-| Kaynak IP / K. Port | Akışı başlatan uç; NAT varsa iç (özel) adres |
-| Hedef IP / H. Port | Karşı uç |
+| Kaynak IP / K. port | Akışı başlatan uç; NAT varsa iç (özel) adres |
+| Hedef IP / H. port | Karşı uç |
 | Protokol | TCP, UDP, ICMP, ICMPv6 veya protokol numarası |
 | Boyut / Paket | Akıştaki bayt ve paket sayısı |
-| NAT Kaynak / NAT Hedef | Cihazın bildirdiği NAT sonrası adres ve port; dönüşüm yoksa `–` |
+| NAT kaynak / NAT hedef | Cihazın bildirdiği NAT sonrası adres ve port; dönüşüm yoksa `—` |
 
-**İmzalı Log Dosyasını İndir** seçili saatin ZIP arşivini (log, `.meta` ve zaman damgası dosyaları) indirir. Arşiv, saat kapanıp zaman damgası alındıktan sonra oluşur; henüz yoksa sayfada açıklama gösterilir. İndirilen arşiv [`verify`](#verify-komutu) komutuyla doğrulanabilir.
+Tipik kullanım, bir şikâyette bildirilen genel IP adresi ve port ile o anda bu bağlantıyı kullanan iç adresi bulmaktır: IP alanına NAT adresini, port alanına NAT portunu yazın.
 
-### Filtreler
+![NAT adresi ve portuyla arama: 203.0.113.11 adresinin portunu kullanan iç istemci](docs/images/web-nat-filtre.png)
 
-Kaynak, hedef ve NAT alanlarında tek bir IP veya CIDR blok (IPv4 ya da IPv6) ve port verilebilir; filtreler birlikte uygulanır. **NAT IP** ve **NAT Port**, NAT sonrası kaynak ya da hedef uç noktasından biriyle eşleşen kayıtları bulur. Tipik kullanım, bir şikâyette bildirilen genel IP ve port ile o anda bu bağlantıyı kullanan iç adresi bulmaktır:
+Kayıtlar, yazıldıkları saatin dosyasına girer. Saat sınırına çok yakın bir akış bir sonraki saatin dosyasında olabileceğinden, arama aralığın bittiği saatten sonraki dosyanın ilk iki dakikasına da bakar.
 
-![NAT IP ve port ile filtrelenmiş sorgu: 203.0.113.6:64519 adresini kullanan iç istemci](docs/images/web-nat-filtre.png)
+### Arşiv
 
-### Zaman damgası ayarları
+![Arşiv: takvim, günün 24 saatinin durumu, indirme ve doğrulama](docs/images/web-arsiv.png)
 
-Sağ üstteki ⚙ düğmesi zaman damgası sağlayıcısını (FreeTSA veya TÜBİTAK Zamane) ve Zamane bilgilerini değiştirmenizi sağlar. Kayıtlı şifre ekranda gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur.
+Takvimden bir gün seçildiğinde o günün saatleri durumlarıyla listelenir:
 
-<img src="docs/images/web-tsa-ayarlari.png" alt="TSA imzalama ayarları penceresi, TÜBİTAK Zamane seçili" width="420">
+| Durum | Anlamı |
+| :--- | :--- |
+| Arşivlendi | Zaman damgası alındı, dosya ZIP arşivinde |
+| İmzalandı | Zaman damgası alındı, arşive taşınmayı bekliyor |
+| İmza bekliyor | Saat kapandı, zaman damgası henüz alınamadı (düzenli olarak yeniden denenir) |
+| Yazılıyor | O saatin kayıtları şu anda yazılıyor |
+| Kayıt yok | Dosya yok: o saatte trafik gelmemiş ya da saklama süresi dolmuş |
+
+Her saat için kayıt sayısı, boyut, zaman damgası türü ve hash zincirinin son değeri (saat özeti) gösterilir. Bir saat arşivlendikten sonra aynı saate yeniden kayıt yazılırsa (örneğin sistem saati geri alındığında) ikinci bir arşiv (`…_2.zip`) oluşur; satırda arşiv sayısı ve her arşiv için ayrı indirme düğmesi görünür, arama ve doğrulama hepsini kapsar. Satırdaki düğmeler o saatin kayıtlarını aramada açar, imzalı ZIP arşivini indirir veya dosyayı doğrular. **Doğrula**, sunucuda hash zincirini yeniden hesaplar ve zaman damgasını kontrol eder; [`verify`](#verify-komutu) komutuyla aynı kontrolleri yapar.
+
+<img src="docs/images/web-dogrulama.png" alt="Doğrulama sonucu: hash zinciri ve zaman damgası geçerli" width="640">
+
+### Sistem durumu
+
+![Sistem durumu: uyarılar, akış hızı grafiği, exporter listesi, zaman damgası, depolama ve denetim kaydı](docs/images/web-durum.png)
+
+Durum sayfası 10 saniyede bir yenilenir ve şunları gösterir:
+
+- **Uyarılar:** zaman damgası veya arşiv hataları, biriken imzasız dosyalar, disk doluluğu, sertifika süresi, izin listesinde olmayan exporter'lar, çözülemeyen paketler, gelmeyen akışlar, kapalı HTTPS ve kısa saklama süresi. Uyarı sayısı menüdeki **Durum** bağlantısında da görünür.
+- **Özet:** akış ve paket hızı, veri gönderen exporter sayısı, imza bekleyen dosyalar, boş disk alanı ve çalışma süresi.
+- **Akış hızı:** son 60 dakikanın dakikalık ortalaması; değerler tablo olarak da açılabilir.
+- **Exporter'lar:** adres, izin durumu, NetFlow sürümü, son paket zamanı, paket, akış ve hata sayıları, son çözme hatası.
+- **Zaman damgası ve arşiv, depolama ve sistem:** son damga ve arşiv, bekleyen dosyalar, disk durumu, arşiv boyutu ve aralığı, saklama süresi, sürüm ve çalışma ortamı.
+- **Denetim kaydı:** son 50 olay.
+
+<img src="docs/images/web-durum-koyu.png" alt="Sistem durumu, koyu tema" width="720">
+
+### Ayarlar
+
+Zaman damgası sağlayıcısı (FreeTSA veya TÜBİTAK Zamane) ve Zamane bilgileri buradan değiştirilir. Kayıtlı şifre gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Sunucu adresi, port, kullanıcı adı veya JAR yolu değiştirildiğinde şifrenin yeniden girilmesi gerekir; kayıtlı şifre yeni bir sunucuya taşınmaz. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur. Sayfada ayrıca tema seçimi (sistem, açık, koyu), oturum bilgisi ve salt okunur yapılandırma özeti bulunur; diğer ayarlar `netio-logger-setup reconfigure` ile değiştirilir.
+
+<img src="docs/images/web-ayarlar.png" alt="Ayarlar: zaman damgası sağlayıcısı TÜBİTAK Zamane seçili" width="720">
 
 ### API
 
-Tüm uç noktalar HTTP Basic kimlik doğrulaması gerektirir.
+Arayüzün kullandığı JSON API betiklerden de kullanılabilir. Her uç nokta HTTP Basic kimlik doğrulaması veya oturum çerezi gerektirir (`/api/login` hariç). Oturum çereziyle yapılan `POST` istekleri aynı kaynaktan gelmeli (`Origin` / `Sec-Fetch-Site`) ve `Content-Type: application/json` taşımalıdır. Tarayıcının başka bir siteden geldiğini bildirdiği API istekleri (`Sec-Fetch-Site: cross-site` veya `same-site`) reddedilir. Hatalar `{"error": "…"}` biçiminde döner.
 
 | Uç nokta | Açıklama |
 | :--- | :--- |
-| `GET /api/logs?date=YYYY/MM/DD&hour=HH` | Bir saatin kayıtları. İsteğe bağlı: `src_ip`, `dst_ip`, `nat_ip` (IP veya CIDR, IPv4/IPv6), `src_port`, `dst_port`, `nat_port`, `page`, `page_size` (en çok 500). `nat_ip`/`nat_port`, NAT sonrası kaynak veya hedef uç noktasından biriyle eşleşen kayıtları döner |
-| `GET /api/download?date=YYYY/MM/DD&hour=HH` | O saatin imzalı ZIP arşivi |
+| `POST /api/login` | `{"username": "…", "password": "…"}` ile oturum açar |
+| `POST /api/logout` | Oturumu kapatır |
+| `GET /api/session` | Kullanıcı, giriş yöntemi, oturum bitişi, sistem kimliği, sürüm ve sunucu saati |
+| `GET /api/logs` | Kayıt arama. Aralık: `from` ve `to` (`YYYY-MM-DDTHH:MM[:SS]`, sunucu saati, en çok 24 saat) ya da tek saat için `date=YYYY-MM-DD&hour=HH`. Filtreler: `ip`, `port`, `proto`, `src_ip`, `src_port`, `dst_ip`, `dst_port`, `nat_ip`, `nat_port`. Sayfalama: `page`, `page_size` (en çok 500) |
+| `GET /api/export` | `/api/logs` ile aynı aralık ve filtrelere uyan tüm kayıtlar, CSV olarak |
+| `GET /api/download?date=YYYY-MM-DD&hour=HH` | Bir saatin imzalı ZIP arşivi. Saatin ek arşivleri (`…_2.zip`, saat geri alındığında oluşur) `part=2`, `part=3` … ile indirilir |
+| `GET /api/archive?date=YYYY-MM-DD` | Bir günün 24 saati ve durumları |
+| `GET /api/archive/days?month=YYYY-MM` | Ayın arşivi veya log dosyası olan günleri |
+| `POST /api/verify` | `{"date": "YYYY-MM-DD", "hour": 7}`: o saatin doğrulama raporu |
+| `GET /api/status` | Toplayıcı, exporter'lar, zaman damgası, depolama, sistem ve uyarılar |
+| `GET /api/audit?limit=N` | Son denetim olayları (en yeni önce) |
 | `GET /api/tsa-settings` | Zaman damgası ayarları (şifre maskelenir) |
-| `POST /api/tsa-settings` | Zaman damgası ayarlarını kaydeder (`Content-Type: application/json`) |
+| `POST /api/tsa-settings` | Zaman damgası ayarlarını kaydeder |
 
-Sorgular önce log dizinine, saat arşivlendiyse ZIP arşivine bakar. Dosyalar akış halinde okunduğundan büyük saatlik dosyalarda da bellekte yalnızca istenen sayfa tutulur. Her sorgu ve arşiv indirme işlemi, kullanıcı adı ve istemci adresiyle birlikte uygulama loguna yazılır.
+```bash
+# Bir NAT adresi ve portunu kullanan iç istemci (curl şifreyi sorar)
+curl -u admin "https://SUNUCU:8080/api/logs?from=2026-03-06T14:00:00&to=2026-03-06T14:30:00&ip=203.0.113.6&port=64519"
+
+# Bir günün DNS trafiği, CSV olarak
+curl -u admin -o dns.csv "https://SUNUCU:8080/api/export?from=2026-03-06T00:00:00&to=2026-03-06T23:59:59&proto=udp&port=53"
+```
+
+Kurulum scriptinin ürettiği kendinden imzalı sertifikayı `--cacert /etc/netio-logger/tls.crt` ile verin. `X-Requested-With` başlığı taşıyan isteklere 401 yanıtında Basic kimlik penceresi istenmez. Dosyalar akış halinde okunduğundan büyük saatlik dosyalarda da bellekte yalnızca istenen sayfa tutulur; istemci bağlantıyı kapatınca okuma durur ve aynı anda en fazla 4 arama veya dışa aktarma çalışır. Dışa aktarma sırasında okuma hatası olursa bağlantı kesilir; yarım dosya tamamlanmış gibi görünmez.
 
 ## Metrikler ve izleme
 
@@ -446,9 +513,10 @@ Uyarı için öneriler: `netio_flows_logged_total` artmıyorsa (cihaz akış gö
 ## Güvenlik önerileri
 
 - **Exporter listesi:** UDP 2055'e ulaşabilen herkes sahte kayıt gönderebilir. `ALLOWED_EXPORTERS` ile yalnızca kendi cihazlarınızı kabul edin ve portu güvenlik duvarında kısıtlayın.
-- **HTTPS:** Basic kimlik doğrulama bilgileri düz HTTP'de şifrelenmeden gider. `WEB_TLS_CERT`/`WEB_TLS_KEY` ile HTTPS'i açın (kurulum scripti varsayılan olarak açar) ve arayüzü yalnızca yönetim ağından erişilebilir yapın.
+- **HTTPS:** Şifre ve oturum çerezi düz HTTP'de şifrelenmeden gider. `WEB_TLS_CERT`/`WEB_TLS_KEY` ile HTTPS'i açın (kurulum scripti varsayılan olarak açar) ve arayüzü yalnızca yönetim ağından erişilebilir yapın.
 - **Metrik portu:** `/metrics` ve `/health` kimlik doğrulaması istemez; `METRICS_BIND=127.0.0.1` kullanın veya portu yalnızca Prometheus sunucusuna açın.
-- **Şifre:** Web şifresini `WEB_PASS_FILE` ile bir dosyadan verin; komut satırı parametreleri `ps` çıktısında görünür.
+- **Şifre:** Web şifresini `WEB_PASS_FILE` ile bir dosyadan verin; komut satırı parametreleri `ps` çıktısında görünür. Uzun ve rastgele bir şifre kullanın; hatalı denemeler IP başına kilitlenir ve denetim kaydında görünür.
+- **Güncel kalın:** Güvenlik düzeltmeleri yeni sürümlerle gelir; [sürümleri](https://github.com/alptekinsunnetci/netio.logger/releases) takip edin ve `sudo /usr/local/sbin/netio-logger-setup update` ile güncelleyin. Güncelleme başarısız olursa script eski sürüme döner.
 - **Yedekleme:** `archive/` dizinini düzenli olarak başka bir ortama yedekleyin.
 - **Saat senkronizasyonu:** Kayıt zamanları sunucu saatinden alınır; NTP (ör. `systemd-timesyncd` veya `chrony`) etkin olmalıdır. Kurulum scripti bunu kontrol eder.
 
@@ -485,8 +553,11 @@ internal/chain          zincir algoritması ve .meta biçimi
 internal/tsa            FreeTSA (RFC 3161) ve Zamane istemcileri
 internal/worker         zaman damgası → arşiv hattı (finalizer), ZIP arşivleyici, saklama süresi
 internal/verify         çevrimdışı doğrulama
-internal/viewer         web arayüzü için akış halinde okuma ve filtreleme
-internal/webserver      web arayüzü, JSON API ve gömülü statik dosyalar
+internal/viewer         web arayüzü için akış halinde okuma, zaman aralığı ve filtreler
+internal/webauth        oturumlar, Basic kimlik doğrulama, giriş kilitleme
+internal/webserver      JSON API, durum, arşiv ve doğrulama uç noktaları, denetim kaydı
+internal/webserver/static  web arayüzü (derleme adımı olmayan ES modülleri, binary'ye gömülür)
+internal/sysinfo        disk kullanımı (Linux ve Windows)
 internal/config         ortam değişkenleri, parametreler ve TSA ayarları
 internal/metrics        Prometheus metrikleri
 ```
@@ -503,7 +574,7 @@ Yeni sürüm yayımlamak için önce [CHANGELOG.md](CHANGELOG.md) dosyasına `##
 git tag v1.0.0 && git push origin v1.0.0
 ```
 
-Katkılar memnuniyetle karşılanır. Lütfen değişikliklerinizi testlerle birlikte gönderin ve `gofmt` uygulayın. Gönderilen katkılar, Apache License 2.0'ın 5. maddesi gereği aynı lisansla kabul edilir.
+Katkılar memnuniyetle karşılanır; geliştirme ortamı, kod kuralları ve pull request süreci için [CONTRIBUTING.md](CONTRIBUTING.md) dosyasına bakın. Gönderilen katkılar, Apache License 2.0'ın 5. maddesi gereği aynı lisansla kabul edilir. Güvenlik açıklarını [SECURITY.md](SECURITY.md) dosyasındaki yolla gizli bildirin.
 
 README'deki ekran görüntüleri yalnızca dokümantasyon adresleri (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`) içeren örnek verilerle hazırlanmıştır. Gerçek trafik kayıtları kişisel veri içerdiğinden depoya veya ekran görüntülerine asla eklenmemelidir.
 
@@ -515,6 +586,8 @@ README'deki ekran görüntüleri yalnızca dokümantasyon adresleri (`192.0.2.0/
 - NAT olay kayıtlarının türü (dönüşüm oluşturma/silme) ayrı bir sütun olarak yazılmaz; her olay ayrı bir satırdır.
 - Güncelleme ve yeniden başlatma sırasında birkaç saniye boyunca gelen UDP paketleri kaydedilemez.
 - TLS sertifikası yenilendiğinde servisin yeniden başlatılması gerekir (Let's Encrypt için kurulum scriptinin kancası bunu yapar).
+- Web arayüzünde tek bir kullanıcı hesabı vardır; kullanıcı başına yetki ayrımı yoktur.
+- Oturumlar ve Durum sayfasındaki denetim kaydı bellekte tutulur; servis yeniden başlayınca oturumlar kapanır. Denetim olaylarının kalıcı kaydı uygulama logundadır (`journalctl -u netio-logger`).
 
 ## Yasal uyarı
 

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- Copyright 2026 Alptekin Sünnetci · SPDX-License-Identifier: Apache-2.0 -->
+<html lang="tr">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <title>netio.logger · Giriş</title>
+  <link rel="icon" href="/assets/img/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/app.css">
+  <script src="/assets/js/theme.js"></script>
+  <script type="module" src="/assets/js/login.js"></script>
+</head>
+
+<body class="login-body">
+  <main class="login-wrap">
+    <div class="login-card">
+      <div class="login-brand">
+        <img src="/assets/img/logo.svg" alt="" width="44" height="44">
+        <div>
+          <h1 class="login-title">netio.logger</h1>
+          <p class="login-sub">5651 Log Yönetim Sistemi</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="login-form" novalidate>
+        <div class="field">
+          <label for="username">Kullanıcı adı</label>
+          <input class="input" id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="password">Şifre</label>
+          <div class="input-group">
+            <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
+            <button class="btn btn-icon btn-ghost" id="toggle-password" type="button" aria-label="Şifreyi göster" aria-pressed="false"><span data-icon="eye"></span></button>
+          </div>
+        </div>
+        <div class="alert alert-error" id="login-error" role="alert" hidden></div>
+        <button class="btn btn-primary btn-block" id="login-submit" type="submit">Giriş yap</button>
+      </form>
+
+      <p class="login-note">Oturum 30 dakika işlem yapılmazsa kapanır. Tüm girişler denetim kaydına yazılır.</p>
+    </div>
+
+    <p class="login-foot">
+      © 2026 Alptekin Sünnetci ·
+      <a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">Apache 2.0</a> ·
+      <a href="https://github.com/alptekinsunnetci/netio.logger" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </p>
+  </main>
+</body>
+
+</html>

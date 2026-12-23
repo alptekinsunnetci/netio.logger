@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Güvenlik açığı bildir
+    url: https://github.com/alptekinsunnetci/netio.logger/security/advisories/new
+    about: Güvenlik açıklarını herkese açık issue olarak değil, buradan gizli bildirin.
+  - name: Belgeler
+    url: https://github.com/alptekinsunnetci/netio.logger#readme
+    about: Kurulum, yapılandırma, ağ cihazı ayarları ve doğrulama.

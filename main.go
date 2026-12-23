@@ -213,7 +213,14 @@ Flags:
 		log.Fatalf("Failed to start collector: %v", err)
 	}
 
-	webSrv := newHTTPServer(fmt.Sprintf(":%d", cfg.WebPort), webserver.Handler(cfg))
+	webSrv := newHTTPServer(fmt.Sprintf(":%d", cfg.WebPort), webserver.Handler(webserver.Options{
+		Config:    cfg,
+		Version:   version,
+		Started:   startTime,
+		Collector: coll,
+		Finalizer: fin,
+		Writer:    logWriter,
+	}))
 	if cfg.TLSEnabled() {
 		go serveTLS("web UI", webSrv, cfg.WebTLSCert, cfg.WebTLSKey)
 	} else {

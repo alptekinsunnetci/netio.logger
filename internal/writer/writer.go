@@ -108,6 +108,13 @@ func (w *LogWriter) InUse(path string) bool {
 	return path == active || path == w.PathFor(w.now())
 }
 
+// Active returns the file currently being written, or "".
+func (w *LogWriter) Active() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.active
+}
+
 func (w *LogWriter) setActive(path string) {
 	w.mu.Lock()
 	w.active = path

@@ -73,6 +73,7 @@ type packet struct {
 	data []byte
 	from netip.AddrPort
 	at   time.Time
+	exp  *exporter // nil when the exporter table is full
 }
 
 // Options configures a Collector.
@@ -98,19 +99,28 @@ type Collector struct {
 	wg     sync.WaitGroup
 	stop   chan struct{}
 
-	flows, packets, errs atomic.Uint64
+	flows, packets, errs atomic.Uint64 // since the last stats line
+
+	totalPackets, totalFlows, totalErrs atomic.Uint64
+	rejected, queueFull, untracked      atomic.Uint64
+
+	expMu     sync.Mutex
+	exporters map[netip.Addr]*exporter
+	histMu    sync.Mutex
+	history   []Sample
 }
 
 // New creates a collector. sink receives every accepted flow record and is
 // called concurrently from the worker goroutines.
 func New(opts Options, sink func(models.FlowRecord)) *Collector {
 	return &Collector{
-		port:    opts.Port,
-		workers: max(opts.Workers, 1),
-		allowed: opts.Allowed,
-		logIPv6: opts.LogIPv6,
-		sink:    sink,
-		stop:    make(chan struct{}),
+		port:      opts.Port,
+		workers:   max(opts.Workers, 1),
+		allowed:   opts.Allowed,
+		logIPv6:   opts.LogIPv6,
+		sink:      sink,
+		stop:      make(chan struct{}),
+		exporters: make(map[netip.Addr]*exporter),
 	}
 }
 
@@ -124,6 +134,7 @@ func (c *Collector) Start() error {
 		log.Printf("Warning: cannot set UDP receive buffer: %v", err)
 	}
 	c.conn = conn
+	c.port = conn.LocalAddr().(*net.UDPAddr).Port
 
 	c.queues = make([]chan packet, c.workers)
 	for i := range c.queues {
@@ -139,7 +150,7 @@ func (c *Collector) Start() error {
 		family = "IPv4 and IPv6 flows"
 	}
 	log.Printf("Listening for NetFlow v5/v9 and IPFIX on udp/%d (%d workers, logging %s)",
-		conn.LocalAddr().(*net.UDPAddr).Port, c.workers, family)
+		c.port, c.workers, family)
 	if len(c.allowed) == 0 {
 		log.Printf("Warning: accepting flows from any exporter; set ALLOWED_EXPORTERS to restrict")
 	} else {
@@ -185,18 +196,30 @@ func (c *Collector) readLoop() {
 			}
 			continue // e.g. ICMP port unreachable reported on Windows
 		}
+		now := time.Now()
 		metrics.PacketsReceived.Inc()
 		c.packets.Add(1)
+		c.totalPackets.Add(1)
 		from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
-		if !c.isAllowed(from.Addr()) {
+		allowed := c.isAllowed(from.Addr())
+		exp := c.exporterFor(from.Addr(), allowed, now)
+		if exp != nil {
+			exp.packets.Add(1)
+			exp.lastSeen.Store(now.UnixNano())
+		} else {
+			c.untracked.Add(1)
+		}
+		if !allowed {
 			metrics.PacketsDropped.WithLabelValues("not_allowed").Inc()
+			c.rejected.Add(1)
 			continue
 		}
-		p := packet{data: append([]byte(nil), buf[:n]...), from: from, at: time.Now()}
+		p := packet{data: append([]byte(nil), buf[:n]...), from: from, at: now, exp: exp}
 		select {
 		case c.queues[c.shard(from.Addr())] <- p:
 		default:
 			metrics.PacketsDropped.WithLabelValues("queue_full").Inc()
+			c.queueFull.Add(1)
 		}
 	}
 }
@@ -220,6 +243,7 @@ func (c *Collector) statsLoop() {
 			return
 		case <-ticker.C:
 			p, f, e := c.packets.Swap(0), c.flows.Swap(0), c.errs.Swap(0)
+			c.record(Sample{Time: time.Now(), Packets: p, Flows: f, Errors: e})
 			if p > 0 || f > 0 || e > 0 {
 				log.Printf("Last %s: %d packets, %d flows logged, %d decode errors", statsInterval, p, f, e)
 			}
@@ -277,6 +301,10 @@ func (d *decoder) session(k sessionKey, now time.Time) *templateSession {
 func (d *decoder) fail(p packet, err error) {
 	metrics.DecodeErrors.Inc()
 	d.c.errs.Add(1)
+	d.c.totalErrs.Add(1)
+	if p.exp != nil {
+		p.exp.setError(p.at, err.Error())
+	}
 	d.errCount++
 	if time.Since(d.lastErr) >= errLogInterval {
 		log.Printf("Decode error from %s: %v (%d errors since last report)", p.from, err, d.errCount)
@@ -300,6 +328,7 @@ func (d *decoder) handle(p packet) {
 	}
 	switch version := binary.BigEndian.Uint16(p.data); version {
 	case 5:
+		p.seen(seenV5)
 		pk, err := netflow5.Read(bytes.NewReader(p.data))
 		if err != nil {
 			d.fail(p, err)
@@ -307,6 +336,7 @@ func (d *decoder) handle(p packet) {
 		}
 		d.handleV5(pk, p)
 	case 9:
+		p.seen(seenV9)
 		if len(p.data) < 20 {
 			d.fail(p, io.ErrUnexpectedEOF)
 			return
@@ -323,6 +353,7 @@ func (d *decoder) handle(p packet) {
 			d.handleV9(pk, p)
 		}
 	case 10:
+		p.seen(seenIPFIX)
 		if len(p.data) < 16 {
 			d.fail(p, io.ErrUnexpectedEOF)
 			return
@@ -338,6 +369,12 @@ func (d *decoder) handle(p packet) {
 		}
 	default:
 		d.fail(p, fmt.Errorf("unsupported NetFlow version %d", version))
+	}
+}
+
+func (p *packet) seen(version uint32) {
+	if p.exp != nil {
+		p.exp.versions.Or(version)
 	}
 }
 
@@ -401,7 +438,7 @@ func setAddr(dst *netip.Addr, v []byte) {
 }
 
 // emit validates the record and passes it to the sink.
-func (d *decoder) emit(b *flowBuilder, at time.Time) bool {
+func (d *decoder) emit(b *flowBuilder, p *packet) bool {
 	r := &b.r
 	if r.Bytes == 0 && r.Packets == 0 {
 		r.Bytes, r.Packets = b.totalBytes, b.totalPackets
@@ -426,10 +463,14 @@ func (d *decoder) emit(b *flowBuilder, at time.Time) bool {
 		metrics.RecordsDropped.WithLabelValues("empty_flow").Inc()
 		return false
 	}
-	r.Time = at
+	r.Time = p.at
 	d.c.sink(*r)
 	metrics.FlowsLogged.Inc()
 	d.c.flows.Add(1)
+	d.c.totalFlows.Add(1)
+	if p.exp != nil {
+		p.exp.flows.Add(1)
+	}
 	return true
 }
 
@@ -472,7 +513,7 @@ func (d *decoder) handleV5(pk *netflow5.Packet, p packet) {
 		}}
 		setAddr(&b.r.SrcIP, fr.SrcAddr.To4())
 		setAddr(&b.r.DstIP, fr.DstAddr.To4())
-		d.emit(&b, p.at)
+		d.emit(&b, &p)
 	}
 }
 
@@ -484,7 +525,7 @@ func (d *decoder) handleV9(pk *netflow9.Packet, p packet) {
 				f := &dr.Fields[i]
 				b.set(f.Type, f.Bytes)
 			}
-			d.emit(&b, p.at)
+			d.emit(&b, &p)
 		}
 	}
 }
@@ -502,7 +543,7 @@ func (d *decoder) handleIPFIX(m *ipfix.Message, p packet) {
 				}
 				b.set(f.Translated.InformationElementID, f.Bytes)
 			}
-			d.emit(&b, p.at)
+			d.emit(&b, &p)
 		}
 	}
 }

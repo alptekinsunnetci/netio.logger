@@ -5,10 +5,12 @@ package collector
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math/rand"
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -547,9 +549,72 @@ func TestCollectorUDPAndAllowList(t *testing.T) {
 	if n := len(s.all()); n != 10 {
 		t.Fatalf("got %d records, want 10", n)
 	}
+	st := c.Stats()
+	if st.Port != port || st.Packets != 11 || st.Flows != 10 || st.Rejected != 0 || !st.Filtered || len(st.Exporters) != 1 {
+		t.Fatalf("stats: %+v", st)
+	}
+	if e := st.Exporters[0]; e.Addr != "127.0.0.1" || !e.Allowed || e.Packets != 11 || e.Flows != 10 ||
+		e.Errors != 0 || fmt.Sprint(e.Versions) != "[v9]" || e.LastSeen.IsZero() {
+		t.Fatalf("exporter stats: %+v", e)
+	}
 
-	c2 := New(Options{Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}, s.add)
+	// Packets from addresses outside the allow list are counted, not decoded.
+	c2 := New(Options{Port: port, Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}, s.add)
 	if c2.isAllowed(netip.MustParseAddr("127.0.0.1")) || !c2.isAllowed(netip.MustParseAddr("192.0.2.77")) {
 		t.Fatal("allow list")
+	}
+	if err := c2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err = net.Dial("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Write(append(v9Header(1, 0), set(0, template(256, layoutA...))...))
+	conn.Close()
+	deadline = time.Now().Add(5 * time.Second)
+	for c2.Stats().Rejected == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	c2.Stop()
+	st = c2.Stats()
+	if st.Rejected != 1 || len(st.Exporters) != 1 || st.Exporters[0].Allowed || len(st.Exporters[0].Versions) != 0 {
+		t.Fatalf("rejected exporter: %+v", st)
+	}
+}
+
+func TestStatsHistoryAndErrors(t *testing.T) {
+	c := New(Options{}, func(models.FlowRecord) {})
+	for i := 0; i < historySize+5; i++ {
+		c.record(Sample{Flows: uint64(i)})
+	}
+	h := c.Stats().History
+	if len(h) != historySize || h[0].Flows != 5 || h[len(h)-1].Flows != historySize+4 {
+		t.Fatalf("history: len %d, first %d, last %d", len(h), h[0].Flows, h[len(h)-1].Flows)
+	}
+
+	d := &decoder{c: c, sessions: make(map[sessionKey]*sessionEntry)}
+	exp := c.exporterFor(netip.MustParseAddr("192.0.2.9"), true, time.Now())
+	d.handle(packet{data: []byte{0, 7, 1, 2}, from: netip.MustParseAddrPort("192.0.2.9:2055"), at: time.Now(), exp: exp})
+	e := c.Stats().Exporters[0]
+	if e.Errors != 1 || !strings.Contains(e.LastError, "unsupported NetFlow version 7") || c.Stats().Errors != 1 {
+		t.Fatalf("decode error stats: %+v", e)
+	}
+}
+
+func TestExporterTableLimit(t *testing.T) {
+	c := New(Options{}, func(models.FlowRecord) {})
+	now := time.Now()
+	for i := 0; i < maxExporters/2; i++ {
+		a := netip.AddrFrom4([4]byte{198, 51, byte(i >> 8), byte(i)})
+		if c.exporterFor(a, false, now) == nil {
+			t.Fatalf("rejected exporter %d not tracked", i)
+		}
+	}
+	if c.exporterFor(netip.MustParseAddr("203.0.113.1"), false, now) != nil {
+		t.Fatal("rejected exporters may fill only half of the table")
+	}
+	if c.exporterFor(netip.MustParseAddr("192.0.2.1"), true, now) == nil {
+		t.Fatal("allowed exporter not tracked")
 	}
 }

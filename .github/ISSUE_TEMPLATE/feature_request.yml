@@ -1,0 +1,27 @@
+name: Özellik isteği
+description: Yeni bir özellik veya iyileştirme önerin
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Hangi sorunu çözüyor?
+      description: Bugün neyi yapamıyorsunuz veya neyi zor yapıyorsunuz?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Önerdiğiniz çözüm
+      description: Nasıl çalışmasını istersiniz? Web arayüzü, API, komut satırı veya kurulum scripti?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Düşündüğünüz alternatifler
+  - type: textarea
+    id: context
+    attributes:
+      label: Ek bilgi
+      description: İlgili mevzuat maddesi, cihaz belgeleri veya örnekler. Gerçek trafik kaydı eklemeyin.

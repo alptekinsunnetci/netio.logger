@@ -6,12 +6,16 @@ package viewer
 import (
 	"archive/zip"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/alptekinsunnetci/netio.logger/internal/models"
 )
 
 const sample = `time,src_ip,src_port,dst_ip,dst_port,proto,bytes,packets
@@ -153,5 +157,116 @@ func TestOpenFromZip(t *testing.T) {
 	}
 	if _, err := OpenFromZip(path+"x", "20.log"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing archive: %v", err)
+	}
+}
+
+func TestAnyEndpointAndProtocol(t *testing.T) {
+	cases := []struct {
+		q    Query
+		want int
+	}{
+		{Query{IP: "203.0.113.5"}, 3}, // translated source twice, destination once
+		{Query{IP: "203.0.113.5", Port: "40001"}, 2},
+		{Query{IP: "192.168.1.10"}, 2}, // source, and the reply's translated destination
+		{Query{Port: "443"}, 5},
+		// IP and port must match the same endpoint.
+		{Query{IP: "93.184.216.34", Port: "51000"}, 0},
+		{Query{IP: "2001:db8::/32"}, 1},
+		{Query{Proto: "udp"}, 1},
+		{Query{Proto: "6"}, 5},
+		{Query{Proto: "TCP", IP: "203.0.113.6"}, 0},
+		{Query{Proto: "47"}, 0},
+	}
+	for _, c := range cases {
+		_, total, _ := ReadPage(strings.NewReader(natSample), mustQuery(t, c.q), 0, 10)
+		if total != c.want {
+			t.Errorf("%+v: total = %d, want %d", c.q, total, c.want)
+		}
+	}
+	for _, bad := range []Query{{Proto: "xyz"}, {Proto: "300"}, {IP: "1.2.3"}, {Port: "99999"}} {
+		if _, err := ParseFilter(bad); err == nil {
+			t.Errorf("ParseFilter(%+v) accepted invalid input", bad)
+		}
+	}
+}
+
+const windowSample = `time,src_ip,src_port,dst_ip,dst_port,proto,bytes,packets,nat_src_ip,nat_src_port,nat_dst_ip,nat_dst_port
+2026-02-22 20:00:00,10.0.0.1,1000,198.51.100.1,443,TCP,100,1,,,,
+2026-02-22 20:10:00,10.0.0.1,1001,198.51.100.1,443,TCP,100,1,,,,
+2026-02-22 20:20:00,10.0.0.1,1002,198.51.100.1,443,TCP,100,1,,,,
+2026-02-22 20:21:59,10.0.0.1,1003,198.51.100.1,443,TCP,100,1,,,,
+2026-02-22 20:19:00,10.0.0.1,1004,198.51.100.1,443,TCP,100,1,,,,
+2026-02-22 20:30:00,10.0.0.1,1005,198.51.100.1,443,TCP,100,1,,,,
+2026-02-22 20:15:00,10.0.0.1,1006,198.51.100.1,443,TCP,100,1,,,,
+`
+
+func TestTimeWindow(t *testing.T) {
+	from := time.Date(2026, 2, 22, 20, 5, 0, 0, time.Local)
+	to := time.Date(2026, 2, 22, 20, 20, 0, 0, time.Local)
+	f := mustQuery(t, Query{})
+	f.SetWindow(from, to)
+	recs, total, err := ReadPage(strings.NewReader(windowSample), f, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 20:19:00 is written after 20:21:59 but still found; the scan stops at
+	// 20:30:00, more than LateWrite past the window.
+	var ports []uint16
+	for _, r := range recs {
+		ports = append(ports, r.SrcPort)
+	}
+	if total != 3 || fmt.Sprint(ports) != "[1001 1002 1004]" {
+		t.Fatalf("total=%d ports=%v", total, ports)
+	}
+
+	f = mustQuery(t, Query{SrcPort: "1000"})
+	f.SetWindow(time.Date(2026, 2, 22, 20, 0, 0, 0, time.Local), to)
+	if _, total, _ := ReadPage(strings.NewReader(windowSample), f, 0, 10); total != 1 {
+		t.Fatalf("inclusive start: total=%d", total)
+	}
+}
+
+func TestParseTime(t *testing.T) {
+	want := time.Date(2026, 12, 20, 14, 30, 5, 0, time.Local)
+	for _, s := range []string{"2026-12-20T14:30:05", "2026-12-20 14:30:05", " 2026-12-20T14:30:05 "} {
+		if got, err := ParseTime(s, time.Local); err != nil || !got.Equal(want) {
+			t.Errorf("ParseTime(%q) = %v, %v", s, got, err)
+		}
+	}
+	if got, err := ParseTime("2026-12-20T14:30", time.Local); err != nil || !got.Equal(want.Add(-5*time.Second)) {
+		t.Errorf("without seconds: %v, %v", got, err)
+	}
+	for _, s := range []string{"", "2026-12-20", "20.12.2026 14:30", "2026-13-01T00:00"} {
+		if _, err := ParseTime(s, time.Local); err == nil {
+			t.Errorf("ParseTime(%q) accepted invalid input", s)
+		}
+	}
+}
+
+func TestCSVWriter(t *testing.T) {
+	var b strings.Builder
+	w, err := NewCSVWriter(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Scan(strings.NewReader(natSample), &Filter{SrcPort: -1, DstPort: -1, NatPort: -1, AnyPort: -1, Proto: "UDP"},
+		func(_ *FlowRecord, row []string) bool { return w.Write(row) == nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	Scan(strings.NewReader(natSample), &Filter{SrcPort: 443, DstPort: -1, NatPort: -1, AnyPort: -1},
+		func(_ *FlowRecord, row []string) bool { return w.Write(row) == nil })
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	want := models.CSVHeader + "\n" +
+		"2026-02-22 20:43:06,192.168.1.12,5000,8.8.8.8,53,UDP,80,1,203.0.113.6,,,\n" +
+		"2026-02-22 20:43:02,10.0.0.1,443,198.51.100.45,37438,TCP,5908,16,,,,\n" + // padded legacy line
+		"2026-02-22 20:43:03,93.184.216.34,443,203.0.113.5,40001,TCP,9000,7,,,192.168.1.10,51000\n"
+	if b.String() != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", b.String(), want)
+	}
+	if w.Count() != 3 {
+		t.Fatalf("count = %d", w.Count())
 	}
 }

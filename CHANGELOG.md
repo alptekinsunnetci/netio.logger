@@ -4,6 +4,43 @@ Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktar
 
 ## [Yayımlanmamış]
 
+Web arayüzü baştan tasarlandı: oturumlu giriş, zaman aralığıyla arama, arşiv takvimi, tek tıkla doğrulama ve sistem durumu sayfası.
+
+### Web arayüzü
+
+- Yeni arayüz: sol menülü uygulama düzeni, açık/koyu tema (sistem ayarını izler), telefon ve tablet uyumu, klavye ve ekran okuyucu desteği.
+- **Kayıt arama:** tek saat yerine 24 saate kadar, saniye hassasiyetinde zaman aralığı ve hızlı seçenekler (15 dk, 1, 6, 24 saat). Kaynak, hedef veya NAT uçlarından herhangi birinde IP/CIDR ve port araması, protokol filtresi; yöne göre filtreler "Gelişmiş" altında. Tablodaki bir IP'ye tıklayınca o adresle aranır.
+- Sorgular adres çubuğunda tutulur; bağlantı olarak paylaşılabilir, geri/ileri düğmeleri çalışır.
+- **CSV dışa aktarma:** aralıktaki eşleşen kayıtların tamamı, log dosyalarıyla aynı biçimde. Okuma hatasında indirme yarım ama tamamlanmış gibi görünen bir dosyayla bitmez; hata olarak başarısız olur.
+- Arama ve dışa aktarma, kullanıcı sayfadan ayrılınca durur; aynı anda en fazla 4 tarama çalışır, diğerleri sıra bekler.
+- Bir saat arşivlendikten sonra aynı saate yeniden kayıt yazıldığında (ör. sistem saati geri alındığında) oluşan ek arşivler (`…_2.zip`) aramada, arşiv sayfasında, indirmede ve doğrulamada görünür.
+- **Arşiv sayfası:** ay takvimi ve günün 24 saati için durum (arşivlendi, imzalandı, imza bekliyor, yazılıyor, kayıt yok), kayıt sayısı, boyut, zaman damgası türü ve saat özeti; arşiv indirme ve tek tıkla doğrulama.
+- **Sistem durumu sayfası:** uyarılar, akış ve paket hızı, son 60 dakikanın akış grafiği, exporter listesi (izin durumu, NetFlow sürümü, son paket, hata), zaman damgası ve arşiv durumu, disk ve arşiv boyutu, sistem bilgisi ve denetim kaydı. 10 saniyede bir yenilenir; uyarı sayısı menüde görünür.
+- **Ayarlar sayfası:** zaman damgası sağlayıcısı, tema, oturum bilgisi ve salt okunur yapılandırma özeti.
+
+### Güvenlik
+
+- Giriş sayfası ve sunucu tarafı oturumlar: `HttpOnly`, `SameSite=Lax`, HTTPS'te `Secure` çerez; 30 dakika işlem yapılmazsa ya da 12 saat sonra oturum kapanır. Otomatik yenilemeler işlem sayılmaz.
+- Kaba kuvvet koruması: aynı IP'den (IPv6'da aynı /64 bloğundan) 5 hatalı denemeden sonra giriş 30 saniyeden başlayıp 15 dakikaya kadar artan sürelerle kilitlenir. Paralel istekler ek deneme hakkı kazandırmaz; çok sayıda adresten gelen denemeler mevcut kilitleri kaldıramaz.
+- Denetim kaydı: giriş, çıkış, hatalı deneme, sorgu, dışa aktarma, indirme, doğrulama ve ayar değişiklikleri kullanıcı ve IP adresiyle kaydedilir. Kilit sırasındaki denemeler kilit başına bir kez yazılır; kullanıcı adı ve ayrıntı alanları kısaltılır ve kontrol karakterlerinden arındırılır, böylece kayıt doldurulamaz ve log satırı taklit edilemez.
+- Başka bir siteden açılan API istekleri (`Sec-Fetch-Site: cross-site` / `same-site`) reddedilir; başka bir sayfadaki bağlantı kullanıcının oturumuyla arama veya dışa aktarma başlatamaz.
+- Zamane sunucu adresi, portu, kullanıcı adı veya JAR yolu değiştirilirken kayıtlı şifre yeni ayarlara taşınmaz; şifrenin yeniden girilmesi gerekir. Böylece ele geçirilmiş bir oturum kayıtlı şifreyi başka bir sunucuya gönderemez.
+- HTTP Basic kimlik doğrulaması betikler için desteklenmeye devam eder.
+- Daha sıkı güvenlik başlıkları (`Permissions-Policy`, `Cross-Origin-Opener-Policy`, HTTPS'te `Strict-Transport-Security`); API yanıtları önbelleğe alınmaz.
+
+### API
+
+- `GET /api/logs`: `from`/`to` zaman aralığı ve `ip`, `port`, `proto` filtreleri; `date`/`hour` biçimi çalışmaya devam eder.
+- Yeni uç noktalar: `/api/login`, `/api/logout`, `/api/session`, `/api/export`, `/api/archive`, `/api/archive/days`, `/api/verify`, `/api/status`, `/api/audit`.
+- Hatalar `{"error": "…"}` biçiminde döner.
+
+### Derleme ve bağımlılıklar
+
+- Binary'ler artık Go 1.27.5 ile derleniyor. 1.0.0 binary'leri desteği sona ermiş Go 1.24.3 ile derlenmişti ve standart kütüphanedeki (`net/http`, `crypto/tls`, `crypto/x509` vb.) bilinen güvenlik açıklarını içeriyordu; **güncellemeniz önerilir.**
+- `golang.org/x/sys` güncellendi. Kaynaktan derlemek için en az Go 1.26 gerekir.
+- CI'ye `govulncheck` taraması, CodeQL analizi ve Dependabot eklendi; sürüm iş akışı bilinen bir açık içeren binary'yi yayımlamaz.
+- `SECURITY.md`, `CONTRIBUTING.md`, issue ve pull request şablonları eklendi.
+
 ### Kurulum scripti
 
 - Script kurulum sırasında kendini `/usr/local/sbin/netio-logger-setup` olarak kaydeder. `curl | bash` ile kurulan sistemlerde `status`, `update`, `reconfigure` ve `uninstall` bu komutla çalıştırılır; kurulum özeti ve uyarılar artık çalışan komutu gösterir.

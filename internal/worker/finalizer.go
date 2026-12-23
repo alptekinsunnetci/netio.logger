@@ -47,6 +47,35 @@ type Finalizer struct {
 	mu      sync.Mutex
 	pending map[string]struct{}
 	retry   time.Duration // wait between attempts; overridden in tests
+	status  FinalizerStatus
+}
+
+// FinalizerStatus reports the progress of signing and archiving.
+type FinalizerStatus struct {
+	Waiting          int       `json:"waiting"` // closed files in the log directory at the last sweep
+	LastSweep        time.Time `json:"last_sweep,omitzero"`
+	LastTimestamp    time.Time `json:"last_timestamp,omitzero"`
+	LastTimestampErr string    `json:"last_timestamp_error,omitempty"`
+	LastFailure      time.Time `json:"last_failure,omitzero"`
+	LastArchive      time.Time `json:"last_archive,omitzero"`
+	LastArchivedFile string    `json:"last_archived_file,omitempty"`
+	LastArchiveErr   string    `json:"last_archive_error,omitempty"`
+	Timestamped      int       `json:"timestamped"` // since start
+	Archived         int       `json:"archived"`
+	Failures         int       `json:"failures"`
+}
+
+// Status returns the current progress.
+func (f *Finalizer) Status() FinalizerStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status
+}
+
+func (f *Finalizer) update(fn func(s *FinalizerStatus)) {
+	f.mu.Lock()
+	fn(&f.status)
+	f.mu.Unlock()
 }
 
 func (f *Finalizer) init() {
@@ -116,6 +145,7 @@ func (f *Finalizer) sweep() {
 		f.Enqueue(path)
 	}
 	metrics.PendingFiles.Set(float64(n))
+	f.update(func(s *FinalizerStatus) { s.Waiting, s.LastSweep = n, time.Now() })
 }
 
 func (f *Finalizer) process(ctx context.Context, path string) {
@@ -149,15 +179,32 @@ func (f *Finalizer) process(ctx context.Context, path string) {
 		if err != nil {
 			metrics.Timestamps.WithLabelValues("failure").Inc()
 			log.Printf("WARNING: %s is not timestamped yet; it stays in the log directory and will be retried", path)
+			f.update(func(s *FinalizerStatus) {
+				s.LastFailure, s.LastTimestampErr = time.Now(), err.Error()
+				s.Failures++
+			})
 			return
 		}
 		metrics.Timestamps.WithLabelValues("success").Inc()
+		f.update(func(s *FinalizerStatus) {
+			s.LastTimestamp, s.LastTimestampErr = time.Now(), ""
+			s.Timestamped++
+		})
 	}
 
 	if err := ArchiveHour(path, f.ArchiveDir, f.SystemID); err != nil {
 		metrics.Archives.WithLabelValues("failure").Inc()
 		log.Printf("ERROR: archiving %s failed: %v", path, err)
+		f.update(func(s *FinalizerStatus) {
+			s.LastFailure, s.LastArchiveErr = time.Now(), err.Error()
+			s.Failures++
+		})
 		return
 	}
 	metrics.Archives.WithLabelValues("success").Inc()
+	f.update(func(s *FinalizerStatus) {
+		s.LastArchive, s.LastArchivedFile, s.LastArchiveErr = time.Now(), path, ""
+		s.Archived++
+		s.Waiting = max(0, s.Waiting-1)
+	})
 }
