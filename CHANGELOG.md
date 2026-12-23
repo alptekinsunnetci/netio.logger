@@ -2,9 +2,23 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
-## [Yayımlanmamış]
+## [1.1.0] - 2026-12-23
 
 Web arayüzü baştan tasarlandı: oturumlu giriş, zaman aralığıyla arama, arşiv takvimi, tek tıkla doğrulama ve sistem durumu sayfası.
+
+> **1.0.0 kullanıyorsanız güncelleyin.** 1.0.0 binary'leri, standart kütüphanesinde bilinen güvenlik açıkları bulunan Go 1.24.3 ile derlenmişti; 1.1.0 Go 1.27.5 ile derlendi (ayrıntılar aşağıda).
+
+### Güncelleme
+
+Kurulum scriptiyle kurulmuş sistemlerde (ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Bu sürümden sonra aynı işlem `sudo /usr/local/sbin/netio-logger-setup update` ile yapılabilir. Yeni kurulum için `curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash` çalıştırın.
+
+Güncellemeden sonra web arayüzü giriş sayfasıyla açılır; kullanıcı adı ve şifre değişmez. API'yi betiklerden HTTP Basic kimlik doğrulamasıyla kullanmaya devam edebilirsiniz.
 
 ### Web arayüzü
 
@@ -45,6 +59,17 @@ Web arayüzü baştan tasarlandı: oturumlu giriş, zaman aralığıyla arama, a
 
 - Script kurulum sırasında kendini `/usr/local/sbin/netio-logger-setup` olarak kaydeder. `curl | bash` ile kurulan sistemlerde `status`, `update`, `reconfigure` ve `uninstall` bu komutla çalıştırılır; kurulum özeti ve uyarılar artık çalışan komutu gösterir.
 - `curl | bash` `/bin` gibi içinde `bash` dosyası bulunan bir dizinden çalıştırıldığında satır sonu düzeltmesinin bu dosyaya dokunabilmesi engellendi.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
 
 ## [1.0.0] - 2026-12-21
 
