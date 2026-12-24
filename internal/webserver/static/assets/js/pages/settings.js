@@ -55,7 +55,11 @@ async function loadTSA(body) {
 
   const [freeCard, freeRadio] = option('freetsa', 'FreeTSA', 'Ücretsiz, RFC 3161 uyumlu zaman damgası (freetsa.org). Ek kurulum gerekmez.');
   const [zamaneCard, zamaneRadio] = option('zamane', 'TÜBİTAK Zamane', 'Kamu SM zaman damgası. Kullanıcı hesabı, Zamane istemcisi (JAR) ve Java 8 gerekir.');
-  const [jarField, jar] = field('zamane-jar', 'JAR dosya yolu', s.zamane_jar_path, { placeholder: '/home/netio/zamane/tss-client-console.jar', class: 'input mono' });
+  // The JAR is run on the server, so its path is only set there.
+  const [jarField, jar] = field('zamane-jar', 'JAR dosya yolu', s.zamane_jar_path, {
+    readonly: true, class: 'input mono', placeholder: 'Ayarlanmamış',
+    hint: 'Güvenlik nedeniyle yalnızca sunucuda değiştirilir: sudo /usr/local/sbin/netio-logger-setup reconfigure',
+  });
   const [userField, user] = field('zamane-user', 'Kullanıcı adı', s.zamane_user);
   const [passField, pass] = field('zamane-pass', 'Şifre', '', {
     type: 'password', autocomplete: 'new-password',
@@ -81,7 +85,8 @@ async function loadTSA(body) {
   const zamane = h('div', { class: 'stack' },
     alertBox('info', 'Zamane kurulumu:', h('span', {},
       h('a', { href: ZAMANE_CLIENT, target: '_blank', rel: 'noopener noreferrer', text: 'Zamane istemcisini' }),
-      ' indirin, ZIP içindeki JAR dosyasını sunucuya çıkarın ve sunucuda Java 1.8 kurulu olduğundan emin olun.')),
+      ' indirin, ZIP içindeki JAR dosyasını sunucuya çıkarın ve sunucuda Java 1.8 kurulu olduğundan emin olun. JAR yolunu sunucuda ',
+      h('code', { text: 'netio-logger-setup reconfigure' }), ' ile girin; kullanıcı ve şifre buradan da değiştirilebilir.')),
     h('div', { class: 'form-grid' }, jarField, userField, passField, serverField, portField));
 
   const result = h('div', { hidden: true });

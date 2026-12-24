@@ -4,6 +4,7 @@
 package verify
 
 import (
+	"archive/zip"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -15,6 +16,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,5 +128,24 @@ func TestVerifyLegacyAndUnsigned(t *testing.T) {
 	if r.Failed() || status(r, "chain") != Warn || status(r, "timestamp") != Warn {
 		Print(os.Stderr, reports)
 		t.Fatal("legacy/unsigned files should warn, not fail")
+	}
+}
+
+// Archives written by netio.logger hold plain names; anything else is refused.
+func TestVerifyRefusesPathEntries(t *testing.T) {
+	for _, name := range []string{"../12.log", "x/12.log", `x\12.log`, "12.log/.."} {
+		path := filepath.Join(t.TempDir(), "a.zip")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		w, _ := zw.Create(name)
+		w.Write([]byte(models.CSVHeader + "\n"))
+		zw.Close()
+		f.Close()
+		if _, err := Paths([]string{path}); err == nil || !strings.Contains(err.Error(), "unexpected entry") {
+			t.Errorf("entry %q: err = %v", name, err)
+		}
 	}
 }

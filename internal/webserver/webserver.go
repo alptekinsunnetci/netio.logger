@@ -338,21 +338,43 @@ func (s *server) handleGetTSA(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, settings)
 }
 
+// setupHint tells where server-side settings are changed.
+const setupHint = "sunucuda sudo /usr/local/sbin/netio-logger-setup reconfigure veya netio.logger tsa-config -jar komutunu kullanın"
+
 func (s *server) handleSaveTSA(w http.ResponseWriter, r *http.Request) {
-	var settings config.TSASettings
-	if !decodeJSON(w, r, &settings) {
+	var req config.TSASettings
+	if !decodeJSON(w, r, &req) {
 		return
 	}
+	old := config.LoadTSASettings()
+	// The JAR path never comes from the request. The next timestamp runs
+	// that file with Java, so a web session must not be able to point it at
+	// another .jar on the server. It is set on the server itself.
+	if req.ZamaneJarPath != "" && req.ZamaneJarPath != old.ZamaneJarPath {
+		writeError(w, http.StatusBadRequest, "Zamane JAR yolu web arayüzünden değiştirilemez; "+setupHint)
+		return
+	}
+	if req.Provider == config.ProviderZamane && old.ZamaneJarPath == "" {
+		writeError(w, http.StatusBadRequest, "Zamane için önce JAR yolu ayarlanmalı; "+setupHint)
+		return
+	}
+	settings := config.TSASettings{
+		Provider:      req.Provider,
+		ZamaneJarPath: old.ZamaneJarPath,
+		ZamaneUser:    req.ZamaneUser,
+		ZamanePass:    req.ZamanePass,
+		ZamaneServer:  req.ZamaneServer,
+		ZamanePort:    req.ZamanePort,
+	}
 	if settings.ZamanePass == maskedPassword || (settings.ZamanePass == "" && settings.Provider == config.ProviderZamane) {
-		// Keep the stored password only for the server, user and client it
-		// was entered for. Otherwise whoever holds a session could send it
-		// to a server of their choice by changing those fields.
-		old := config.LoadTSASettings()
+		// Keep the stored password only for the server and user it was
+		// entered for. Otherwise whoever holds a session could send it to a
+		// server of their choice by changing those fields.
 		switch {
 		case zamaneTarget(old) == zamaneTarget(&settings):
 			settings.ZamanePass = old.ZamanePass
 		case settings.Provider == config.ProviderZamane && old.ZamanePass != "":
-			writeError(w, http.StatusBadRequest, "Sunucu adresi, port, kullanıcı adı veya JAR yolu değiştiği için Zamane şifresini yeniden girin")
+			writeError(w, http.StatusBadRequest, "Sunucu adresi, port veya kullanıcı adı değiştiği için Zamane şifresini yeniden girin")
 			return
 		default:
 			settings.ZamanePass = ""
@@ -372,7 +394,8 @@ func (s *server) handleSaveTSA(w http.ResponseWriter, r *http.Request) {
 }
 
 // zamaneTarget is where the Zamane password is used: the client run and the
-// account and server it signs in to.
+// account and server it signs in to. The JAR path is part of it for
+// settings changed on the server.
 func zamaneTarget(s *config.TSASettings) [4]string {
 	port := s.ZamanePort
 	if port == "" {

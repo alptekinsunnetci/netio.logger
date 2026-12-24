@@ -61,9 +61,11 @@ const (
 	maxAuditDetail = 256
 )
 
-// clip shortens s to at most n runes and replaces control characters, so a
-// value cannot forge or split log lines.
+// clip shortens s to at most n runes. Line breaks become spaces and other
+// control characters '?', so a value cannot forge or split log lines.
 func clip(s string, n int) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
 	if utf8.RuneCountInString(s) > n {
 		s = string([]rune(s)[:n-1]) + "…"
 	}
@@ -83,9 +85,9 @@ func (a *auditLog) recent(n int) []AuditEvent {
 	if a.full {
 		count = len(a.events)
 	}
-	n = min(n, count)
-	out := make([]AuditEvent, 0, n)
-	for i := 1; i <= n; i++ {
+	// Size the result by what is stored, never by the request.
+	out := make([]AuditEvent, 0, count)
+	for i := 1; i <= count && i <= n; i++ {
 		out = append(out, a.events[(a.next-i+len(a.events))%len(a.events)])
 	}
 	return out
@@ -94,7 +96,10 @@ func (a *auditLog) recent(n int) []AuditEvent {
 func (s *server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	n := 100
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
-		n = min(v, len(s.audit.events))
+		n = v
+	}
+	if size := len(s.audit.events); n > size {
+		n = size
 	}
 	writeJSON(w, map[string]any{"events": s.audit.recent(n)})
 }

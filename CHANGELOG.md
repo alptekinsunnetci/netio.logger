@@ -2,6 +2,20 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [Yayımlanmamış]
+
+CodeQL kod taramasının bulguları giderildi.
+
+### Güvenlik
+
+- Zamane istemcisinin JAR yolu artık web arayüzünden değiştirilemez; yalnızca sunucuda `netio-logger-setup reconfigure` veya `netio.logger tsa-config -jar` ile ayarlanır. Bu dosya her zaman damgasında Java ile çalıştırıldığından, ele geçirilmiş bir web oturumu yolu sunucudaki başka bir `.jar` dosyasına çeviremez. Kayıtlı yol Ayarlar sayfasında gösterilmeye devam eder; kullanıcı adı, şifre, sunucu ve port web arayüzünden değiştirilebilir.
+- `verify` ve web arayüzündeki doğrulama, içinde klasör veya `..` geçen girdileri olan arşivleri reddeder. netio.logger arşivleri yalnızca düz dosya adları içerir; böyle bir girdi bozulmuş veya değiştirilmiş bir arşive işaret eder.
+- Denetim kaydında satır sonları boşluğa, diğer kontrol karakterleri `?` işaretine çevrilir.
+
+### Düzeltmeler
+
+- Saatlik log dosyası açılırken bir hata olursa dosyanın kapatılmasındaki hata da raporlanır; diske yazılamayan veri sessizce kaybolmaz.
+
 ## [1.1.0] - 2026-12-23
 
 Web arayüzü baştan tasarlandı: oturumlu giriş, zaman aralığıyla arama, arşiv takvimi, tek tıkla doğrulama ve sistem durumu sayfası.

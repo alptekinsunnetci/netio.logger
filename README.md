@@ -372,7 +372,7 @@ openssl ts -verify -data 13.log -in 13.log.tsr -CAfile cacert.pem -untrusted tsa
 
 FreeTSA istekleri nonce ve sertifika talebiyle gönderilir; gelen yanıtın imzası, dosya özeti ve nonce değeri kaydedilmeden önce kontrol edilir. Sunucuya yalnızca dosyanın SHA-256 özeti gider, log içeriği gönderilmez.
 
-Zamane için: Kamu SM'nin sağladığı istemci ZIP dosyasındaki JAR'ı sunucuya kopyalayın ve `sudo /usr/local/sbin/netio-logger-setup reconfigure` ile Zamane'yi seçin; script JAR'ı `/home/netio/zamane/` altına kopyalar ve gerekirse Java'yı kurar. Elle kurulumda JAR'ı servis kullanıcısının okuyabileceği bir yere koyun, Java'yı kurun ve web arayüzünde ⚙ → *TÜBİTAK Zamane* ya da `tsa-config` komutuyla JAR yolu, kullanıcı adı, şifre ve sunucu adresini girin. Kurulumu `test_zamane.sh` ile önceden deneyebilirsiniz. Zamane istemcisi şifreyi komut satırı parametresi olarak aldığından, çalıştığı sırada şifre sunucudaki diğer kullanıcılara `ps` çıktısında görünebilir.
+Zamane için: Kamu SM'nin sağladığı istemci ZIP dosyasındaki JAR'ı sunucuya kopyalayın ve `sudo /usr/local/sbin/netio-logger-setup reconfigure` ile Zamane'yi seçin; script JAR'ı `/home/netio/zamane/` altına kopyalar ve gerekirse Java'yı kurar. Elle kurulumda JAR'ı servis kullanıcısının okuyabileceği bir yere koyun, Java'yı kurun ve `tsa-config` komutuyla JAR yolu, kullanıcı adı, şifre ve sunucu adresini girin. JAR yolu güvenlik nedeniyle yalnızca sunucuda ayarlanır; kullanıcı adı, şifre, sunucu ve port daha sonra web arayüzünün [Ayarlar](#ayarlar) sayfasından da değiştirilebilir. Kurulumu `test_zamane.sh` ile önceden deneyebilirsiniz. Zamane istemcisi şifreyi komut satırı parametresi olarak aldığından, çalıştığı sırada şifre sunucudaki diğer kullanıcılara `ps` çıktısında görünebilir.
 
 ## Saklama süresi
 
@@ -457,7 +457,7 @@ Durum sayfası 10 saniyede bir yenilenir ve şunları gösterir:
 
 ### Ayarlar
 
-Zaman damgası sağlayıcısı (FreeTSA veya TÜBİTAK Zamane) ve Zamane bilgileri buradan değiştirilir. Kayıtlı şifre gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Sunucu adresi, port, kullanıcı adı veya JAR yolu değiştirildiğinde şifrenin yeniden girilmesi gerekir; kayıtlı şifre yeni bir sunucuya taşınmaz. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur. Sayfada ayrıca tema seçimi (sistem, açık, koyu), oturum bilgisi ve salt okunur yapılandırma özeti bulunur; diğer ayarlar `netio-logger-setup reconfigure` ile değiştirilir.
+Zaman damgası sağlayıcısı (FreeTSA veya TÜBİTAK Zamane) ve Zamane hesap bilgileri buradan değiştirilir. Kayıtlı şifre gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Sunucu adresi, port veya kullanıcı adı değiştirildiğinde şifrenin yeniden girilmesi gerekir; kayıtlı şifre yeni bir sunucuya taşınmaz. Zamane istemcisinin JAR yolu burada yalnızca gösterilir: bu dosya Java ile çalıştırıldığından yolu, web oturumu ele geçirilse bile değiştirilemesin diye yalnızca sunucuda (`netio-logger-setup reconfigure` veya `tsa-config -jar`) ayarlanır. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur. Sayfada ayrıca tema seçimi (sistem, açık, koyu), oturum bilgisi ve salt okunur yapılandırma özeti bulunur; diğer ayarlar `netio-logger-setup reconfigure` ile değiştirilir.
 
 <img src="docs/images/web-ayarlar.png" alt="Ayarlar: zaman damgası sağlayıcısı TÜBİTAK Zamane seçili" width="720">
 

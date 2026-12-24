@@ -703,6 +703,15 @@ fieldset {
   border-color: var(--crit);
 }
 
+.input[readonly] {
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.input[readonly]:hover {
+  border-color: var(--border);
+}
+
 .input.mono {
   font-size: 13px;
 }

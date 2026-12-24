@@ -160,6 +160,11 @@ func file(path string) ([]Report, error) {
 	src := &zipSource{path: path, files: make(map[string]*zip.File)}
 	var logs []string
 	for _, f := range zr.File {
+		// Our archives hold plain file names only. An entry with a directory
+		// or ".." is not one of ours: refuse the archive rather than skip it.
+		if strings.Contains(f.Name, "..") || strings.ContainsAny(f.Name, `/\`) {
+			return nil, fmt.Errorf("unexpected entry %q in archive", f.Name)
+		}
 		src.files[f.Name] = f
 		if strings.HasSuffix(f.Name, ".log") {
 			logs = append(logs, f.Name)

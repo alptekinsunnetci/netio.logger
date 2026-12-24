@@ -323,18 +323,21 @@ func (w *LogWriter) open(now time.Time) error {
 	if err != nil {
 		return fail(err)
 	}
+	// abort closes the file after a failure and reports a failed close too:
+	// it can mean that data written so far did not reach the disk.
+	abort := func(err error) error {
+		return fail(errors.Join(err, f.Close()))
+	}
 	st, err := f.Stat()
 	if err != nil {
-		f.Close()
-		return fail(err)
+		return abort(err)
 	}
 
 	start := w.head
 	var c *chain.Chain
 	if st.Size() == 0 {
 		if _, err := f.WriteString(models.CSVHeader + "\n"); err != nil {
-			f.Close()
-			return fail(err)
+			return abort(err)
 		}
 		c = chain.New(start)
 	} else {
@@ -346,16 +349,14 @@ func (w *LogWriter) open(now time.Time) error {
 		}
 		c, err = chain.ScanFile(path, start)
 		if err != nil {
-			f.Close()
-			return fail(err)
+			return abort(err)
 		}
 		// A crash may have left a partial last line; terminate it so the next
 		// record starts on its own line. The chain already includes it.
 		last := make([]byte, 1)
 		if _, err := f.ReadAt(last, st.Size()-1); err == nil && last[0] != '\n' {
 			if _, err := f.WriteString("\n"); err != nil {
-				f.Close()
-				return fail(err)
+				return abort(err)
 			}
 		}
 		log.Printf("Resuming %s (%d records)", path, c.Count())

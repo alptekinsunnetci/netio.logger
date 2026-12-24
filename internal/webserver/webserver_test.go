@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alptekinsunnetci/netio.logger/internal/chain"
 	"github.com/alptekinsunnetci/netio.logger/internal/collector"
@@ -617,6 +618,20 @@ func TestAuditLog(t *testing.T) {
 	if got := a.recent(10); len(got) != 3 || got[0].Action != "d" || got[2].Action != "b" {
 		t.Fatalf("ring buffer: %+v", got)
 	}
+	if got := a.recent(2); len(got) != 2 || got[0].Action != "d" {
+		t.Fatalf("limit: %+v", got)
+	}
+
+	// A user name from a failed login is attacker controlled.
+	a.record(r, "evil\nWeb audit: action=login user=\"admin\"\r\x1b[2J"+strings.Repeat("x", 100), "login_failed", "")
+	if u := a.recent(1)[0].User; strings.ContainsAny(u, "\n\r\x1b") || utf8.RuneCountInString(u) != maxAuditUser || !strings.HasSuffix(u, "…") {
+		t.Fatalf("user not clipped: %q", u)
+	}
+	// limit is capped at the buffer size.
+	get(t, h, "/api/audit?limit=999999999", &resp)
+	if len(resp.Events) > 500 {
+		t.Fatalf("limit not capped: %d", len(resp.Events))
+	}
 }
 
 func TestTSASettingsCSRF(t *testing.T) {
@@ -676,6 +691,41 @@ func TestTSASettingsPasswordTarget(t *testing.T) {
 	// A newly entered password is accepted for a new target.
 	if c := save("http://203.0.113.9", "u", "fresh", "zamane"); c != http.StatusOK || config.LoadTSASettings().ZamanePass != "fresh" {
 		t.Fatalf("new password: %d", c)
+	}
+}
+
+// The JAR is run with Java, so its path cannot be set from the web UI.
+func TestTSASettingsJarPathServerOnly(t *testing.T) {
+	h, _ := testServer(t, "p")
+	post := func(jar string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(config.TSASettings{Provider: "zamane", ZamaneJarPath: jar, ZamaneUser: "u",
+			ZamanePass: "pw", ZamaneServer: "http://zd.kamusm.gov.tr"})
+		return do(h, "POST", "/api/tsa-settings", "admin", "p", jsonHdr, string(body))
+	}
+	other, _ := filepath.Abs("other.jar")
+	os.WriteFile(other, []byte("x"), 0o644)
+	// No JAR configured on the server yet: Zamane cannot be chosen.
+	if rec := post(""); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "reconfigure") {
+		t.Fatalf("no JAR configured: %d %s", rec.Code, rec.Body)
+	}
+	if rec := post(other); rec.Code != http.StatusBadRequest || config.LoadTSASettings().ZamaneJarPath != "" {
+		t.Fatalf("JAR path from the web: %d %s", rec.Code, rec.Body)
+	}
+
+	jar, _ := filepath.Abs("client.jar")
+	os.WriteFile(jar, []byte("x"), 0o644)
+	config.SaveTSASettings(&config.TSASettings{Provider: "freetsa", ZamaneJarPath: jar})
+	if rec := post(other); rec.Code != http.StatusBadRequest || config.LoadTSASettings().ZamaneJarPath != jar {
+		t.Fatalf("other JAR path: %d %s", rec.Code, rec.Body)
+	}
+	// The stored path is used when the request repeats it or leaves it out.
+	for _, sent := range []string{jar, ""} {
+		if rec := post(sent); rec.Code != http.StatusOK {
+			t.Fatalf("stored JAR path (sent %q): %d %s", sent, rec.Code, rec.Body)
+		}
+		if got := config.LoadTSASettings(); got.Provider != "zamane" || got.ZamaneJarPath != jar {
+			t.Fatalf("saved: %+v", got)
+		}
 	}
 }
 
