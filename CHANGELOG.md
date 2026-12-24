@@ -2,9 +2,23 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
-## [Yayımlanmamış]
+## [1.1.1] - 2026-12-24
 
-CodeQL kod taramasının bulguları giderildi.
+Güvenlik düzeltmeleri: CodeQL kod taramasının bulguları giderildi. 1.1.0 kullanıyorsanız güncellemeniz önerilir.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. Zamane kullanıyorsanız kayıtlı JAR yolu olduğu gibi çalışmaya devam eder; yolu değiştirmek için artık sunucuda `sudo /usr/local/sbin/netio-logger-setup reconfigure` kullanın.
 
 ### Güvenlik
 
@@ -15,6 +29,17 @@ CodeQL kod taramasının bulguları giderildi.
 ### Düzeltmeler
 
 - Saatlik log dosyası açılırken bir hata olursa dosyanın kapatılmasındaki hata da raporlanır; diske yazılamayan veri sessizce kaybolmaz.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
 
 ## [1.1.0] - 2026-12-23
 
