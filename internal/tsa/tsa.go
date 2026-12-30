@@ -170,10 +170,13 @@ func zamane(ctx context.Context, path string, s *config.TSASettings) error {
 
 // pkiStatusRe matches the refusal the Zamane client logs, for example
 // "PKI Status: 2, Status String: 12345 musterisinin kredisi yetersiz!",
-// followed on the same or the next line by a Java stack trace. Blanks are
+// followed on the same or the next line by a Java stack trace. The status
+// string ends at the line end or at a Java exception name on the same line;
+// it may itself start with a class name, as in "tr.gov.tubitak.uekae.esya.
+// tss.server.TssProtokol gelen talep icin basarisiz bitti!". Blanks are
 // matched within the line only, so an empty status string is not taken from
 // the line after it.
-var pkiStatusRe = regexp.MustCompile(`(?m)PKI Status:[ \t]*(\d+),[ \t]*Status String:[ \t]*(.*?)[ \t]*(?:tr\.gov\.|$)`)
+var pkiStatusRe = regexp.MustCompile(`(?m)PKI Status:[ \t]*(\d+),[ \t]*Status String:[ \t]*(.*?)(?:[ \t]+[a-z][\w$]*(?:\.[\w$]+)*\.[A-Z][\w$]*(?:Exception|Error):|[ \t]*$)`)
 
 // zamaneRejection returns the reason the server gave for refusing a request
 // (PKI status 2 and above, RFC 3161), or "" if the output holds none. When

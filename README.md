@@ -525,7 +525,7 @@ Her saatlik akış dosyası bir damga harcar; DHCP kayıtları açıksa DHCP kay
 
 ### Zamane sorun giderme
 
-Zamane bir isteği reddettiğinde [Sistem durumu](#sistem-durumu) sayfası `zamane rejected the request: PKI status 2: <gerekçe>` biçiminde bir hata gösterir. Gerekçe Kamu SM sunucusundan gelir (örneğin `… kredisi yetersiz!`). Sunucu gerekçe göndermezse hata `PKI status 2 (no reason given …)` olur ve sebebi anlamak için şu iki adım gerekir:
+Zamane bir isteği reddettiğinde [Sistem durumu](#sistem-durumu) sayfası `zamane rejected the request: PKI status 2: <gerekçe>` biçiminde bir hata gösterir. Gerekçe Kamu SM sunucusundan gelir: kredi bittiğinde `… kredisi yetersiz!`, kayıtlı müşteri numarası veya şifre yanlışken ise `tr.gov.tubitak.uekae.esya.tss.server.TssProtokol gelen talep icin basarisiz bitti!` görülmüştür. Sunucu gerekçe göndermezse hata `PKI status 2 (no reason given …)` olur. Sebebi bulmak için:
 
 1. **İstemcinin çıktısına bakın.** Her retten sonra servis günlüğüne, istemcinin yazdıklarının tek satırlık bir özeti düşer (şifre maskelenir, Java yığın izi atlanır):
 
@@ -541,7 +541,15 @@ Zamane bir isteği reddettiğinde [Sistem durumu](#sistem-durumu) sayfası `zama
    sudo -u netio java -jar "$JAR" -K http://zd.kamusm.gov.tr 80 "$ZU" "$ZP"; unset ZU ZP
    ```
 
-   - Komut kalan krediyi gösteriyor ve kredi sıfırdan büyükse müşteri numarası ile şifre doğrudur. Servisin istekleri yine de reddediliyorsa netio.logger'da kayıtlı bilgiler farklı olabilir: [Ayarlar](#ayarlar) sayfasından müşteri numarasını ve şifreyi yeniden girin.
+   - Komut kalan krediyi gösteriyor ve kredi sıfırdan büyükse müşteri numarası ile şifre doğrudur. Servisin istekleri yine de reddediliyorsa netio.logger'da kayıtlı bilgiler farklıdır: [Ayarlar](#ayarlar) sayfasından müşteri numarasını ve şifreyi yeniden girin ya da komut satırından kaydedin:
+
+     ```bash
+     read -rp "Müşteri no: " ZU; read -rsp "Şifre: " ZP; echo
+     printf '%s\n' "$ZP" | sudo -u netio /usr/local/bin/netio.logger tsa-config -file /home/netio/tsa_settings.json \
+         -provider zamane -jar "$JAR" -user "$ZU"; unset ZU ZP
+     ```
+
+     Servis ayarları her denemede yeniden okur; yeniden başlatma gerekmez. Bekleyen dosyalar bir sonraki taramada (en geç 15 dakika sonra) imzalanır ve Sistem durumu sayfasındaki hata ilk başarılı damgayla kalkar.
    - Kredi 0 ise Kamu SM'den kredi yükleyin ve yüklenen miktarı [Kredi takibi](#kredi-takibi) kartına girin.
    - Sorgu da reddediliyorsa müşteri numarası, şifre veya hesabın durumu için Kamu SM ile görüşün ve günlükteki çıktıyı iletin.
 
