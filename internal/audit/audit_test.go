@@ -101,6 +101,15 @@ func TestMemoryLog(t *testing.T) {
 	if got := l.Recent(1000); len(got) != recentSize || got[0].Seq != recentSize+10 {
 		t.Fatalf("recent: %d, newest %d", len(got), got[0].Seq)
 	}
+	// Out-of-range counts neither allocate past the buffer nor panic.
+	for _, n := range []int{-1, 0, 1 << 40} {
+		if got := l.Recent(n); len(got) != min(max(n, 0), recentSize) || cap(got) > recentSize {
+			t.Fatalf("Recent(%d): len %d cap %d", n, len(got), cap(got))
+		}
+	}
+	if got := Memory().Recent(5); got == nil || len(got) != 0 {
+		t.Fatalf("empty log: %v", got)
+	}
 	if _, total, _ := l.Search(Query{}); total != recentSize {
 		t.Fatalf("search: %d", total)
 	}

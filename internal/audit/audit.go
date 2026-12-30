@@ -279,8 +279,15 @@ func (l *Log) Recent(n int) []Event {
 	if l.full {
 		count = len(l.recent)
 	}
-	out := make([]Event, 0, min(n, count))
-	for i := 1; i <= count && i <= n; i++ {
+	// n may come from a request: bound it by the buffer before allocating.
+	if n > count {
+		n = count
+	}
+	if n < 0 {
+		n = 0
+	}
+	out := make([]Event, 0, n)
+	for i := 1; i <= n; i++ {
 		out = append(out, l.recent[(l.next-i+len(l.recent))%len(l.recent)])
 	}
 	return out
