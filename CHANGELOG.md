@@ -2,6 +2,54 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.6] - 2026-12-30
+
+Web arayüzündeki Durum ve Ayarlar sayfaları sekmelere ayrıldı. Sayfalar uzayıp karışık hale geldiği için her konu kendi sekmesine taşındı. Servisin çalışmasında bir değişiklik yok.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. Log dizininde imzalanmayı bekleyen çok sayıda saatlik dosya varsa 1.2.4'ün güncelleme notları geçerlidir: ikinci komutu kullanın. 1.1.x'ten geliyorsanız 1.2.0'ın notları da geçerlidir. Güncellemeden sonra açık sekmeleri yenileyin.
+
+### Yeni özellikler
+
+- **Durum sayfası sekmeleri:** Genel bakış, Exporter'lar, İmzalama ve arşiv, Doğrulama ve yedek, Sistem ve bildirimler, Son olaylar.
+  - Bir sekmeye ait uyarı varsa sekme adının yanında sayısı görünür; hata varsa kırmızı.
+  - Son olaylar (denetim kaydı) yalnızca yöneticilere görünür ve sekme açıldığında yüklenir.
+  - Bildirim kanalı ayarlanmamışsa yöneticiye Ayarlar › Bildirimler sekmesine giden bir bağlantı gösterilir.
+- **Ayarlar sayfası sekmeleri:** Genel, Zaman damgası, Toplama ve saklama, Bildirimler, Yapılandırma.
+  - Önceki tek "Sunucu ayarları" kartı Toplama ve saklama ile Bildirimler sekmelerine bölündü. Her sekmenin kendi Kaydet düğmesi vardır ve yalnızca kendi ayarlarını kaydeder; diğer sekmedeki kaydedilmemiş değişiklikler korunur.
+  - Yeniden başlatma bekleyen ayarlar varsa uyarı ve **Servisi yeniden başlat** düğmesi sekmelerin üstünde görünür.
+  - Operatörler yalnızca Genel ve Yapılandırma sekmelerini görür.
+- **Her iki sayfada:**
+  - Seçili sekme adreste tutulur (ör. `#/settings?tab=alerts`); sayfa yenilendiğinde veya bağlantı paylaşıldığında aynı sekme açılır.
+  - Sekmeler ok tuşları, Home ve End ile gezilebilir.
+  - Dar ekranda sekme listesi yana kayar ve seçili sekme görünür alana getirilir.
+
+### Belgeler
+
+- README'deki Sistem durumu, Ayarlar ve Sunucu ayarları bölümleri sekmelere göre güncellendi. README'deki ekran görüntüleri henüz önceki düzeni gösteriyor.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
+
 ## [1.2.5] - 2026-12-30
 
 Denetim kaydının son olaylarını döndüren fonksiyon sağlamlaştırıldı. Bu, kod taramasının (CodeQL) işaretlediği bir noktaydı. Dışarıdan istismar edilebilir bir açık yoktu; yine de güncellemeniz önerilir.
