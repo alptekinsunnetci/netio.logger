@@ -86,7 +86,7 @@ Tek bir çalıştırılabilir dosyadan oluşur; veritabanı ya da ek bir servis 
 
    Script sistem kimliğini, akış kabul edilecek cihazları, saklama süresini, web şifresini, HTTPS'i ve zaman damgası sağlayıcısını sorar; sonunda servisin sağlıklı çalıştığını kontrol eder.
 
-2. **Cihazınızı ayarlayın.** Router veya firewall'unuzun NetFlow/IPFIX kayıtlarını sunucunun 2055/UDP portuna göndermesini sağlayın. Hazır örnekler için [Ağ cihazı ayarları](#ağ-cihazı-ayarları) bölümüne bakın.
+2. **Cihazınızı ayarlayın.** Router veya firewall'unuzun NetFlow/IPFIX kayıtlarını sunucunun 2055/UDP portuna göndermesini sağlayın. MikroTik, Cisco, Juniper, Huawei, FortiGate, Palo Alto, Check Point, Sophos, pfSense, OPNsense, Ubiquiti, VyOS ve Linux için hazır örnekler [Ağ cihazı ayarları](#ağ-cihazı-ayarları) bölümündedir.
 
 3. **Kontrol edin.** Tarayıcıda `https://SUNUCU` adresini açıp kurulumda belirlediğiniz kullanıcıyla giriş yapın (kendinden imzalı sertifikada tarayıcı önce bir güvenlik uyarısı gösterir). **Durum** sayfasının **Exporter'lar** sekmesinde cihazınız görünmeli; ilk saat kapandığında **Arşiv** sayfasında imzalı arşiv belirir.
 
@@ -294,35 +294,86 @@ Zamane şifresi `ZAMANE_PASS` ortam değişkeninden veya standart girdinin ilk s
 
 ## Ağ cihazı ayarları
 
-Aşağıdaki örneklerde `192.0.2.10` netio.logger sunucusunun adresidir. Bir akışın ne kadar sürede kaydedileceği cihazın *active timeout* değerine bağlıdır; 1 dakika gibi kısa bir değer önerilir. Cihazı `ALLOWED_EXPORTERS` listesine eklemeyi unutmayın.
+netio.logger, NetFlow v5, NetFlow v9 veya IPFIX gönderebilen her cihazla çalışır: router, firewall, CGNAT cihazı ya da Linux sunucu. Aşağıdaki örneklerde `192.0.2.10` netio.logger sunucusunun adresi, `2055` NetFlow portu, `192.0.2.1` ise cihazın akışları gönderdiği adrestir. Komutlar yaygın yazılım sürümleri içindir; menü adları ve seçenekler sürümden sürüme değişebileceği için uygulamadan önce cihazınızın belgeleriyle karşılaştırın.
 
-**MikroTik RouterOS**
+**Her cihazda dikkat edilecekler**
+
+- **İzin listesi:** Akışları gönderen adresi `ALLOWED_EXPORTERS` listesine ekleyin. Cihazlar akışları çoğu zaman sunucuya giden arayüzün adresinden gönderir; birçok cihazda kaynak adres ayrıca seçilebilir. Paketlerin hangi adresten geldiğini **Durum › Exporter'lar** sekmesinde görebilirsiniz; izin listesinde olmayan adres **Reddedildi** olarak görünür.
+- **Örnekleme kapalı olmalı:** 5651 kapsamında her bağlantının kaydı tutulmalıdır. Örnekleme (sampling) açıkken cihaz paketlerin yalnızca bir kısmına bakar ve bağlantıların çoğu hiç kaydedilmez. Örnekleme oranını 1 (her paket) yapın.
+- **Zaman aşımları:** Kayıt, cihaz akışı dışa aktardığında yazılır. Uzun süren bağlantıların da gecikmeden kaydedilmesi için *active timeout* değerini 1 dakika, *inactive timeout* değerini 15 saniye civarında tutun.
+- **Arayüz seçimi:** Akışları iç ağa bakan (LAN) arayüzlerde toplayın; böylece kayıtlarda kullanıcıların iç adresleri görünür. Cihaz NAT bilgisini de gönderiyorsa NAT sonrası genel adres ve port aynı kayda yazılır ve [Kim kullanıyordu?](#kim-kullanıyordu) sorgusu genel adres ve porttan iç adresi doğrudan bulur. NAT bilgisi göndermeyen cihazlarda iç adresler yine kaydedilir, ancak bir genel adres ve portun kime ait olduğunu bulmak için hedef adres, port ve zamanla arama yapmak gerekir.
+- **Şablonlar:** v9 ve IPFIX'te cihaz şablonlarını gönderene kadar gelen veri paketleri çözülemez ve atlanır. Cihaz ilk açıldığında veya ayar yeni yapıldığında birkaç dakika bu normaldir.
+- **sFlow desteklenmez.** Yalnızca sFlow gönderebilen anahtar ve cihazlar netio.logger ile kullanılamaz.
+
+| Cihaz | Protokol | NAT sonrası adres ve port |
+| :--- | :--- | :--- |
+| [MikroTik RouterOS](#mikrotik-routeros) | NetFlow v5, v9, IPFIX | IPFIX ile gönderir (RouterOS 7) |
+| [Cisco IOS ve IOS XE](#cisco-ios-ve-ios-xe) | NetFlow v5, v9, IPFIX | NAT olay kaydı açılırsa gönderir |
+| [Cisco ASA ve Firepower](#cisco-asa-ve-firepower) | NetFlow v9 (NSEL) | Gönderir |
+| [Juniper SRX](#juniper-srx) | NetFlow v9, IPFIX (J-Flow) | Göndermez |
+| [Huawei](#huawei) | NetStream (NetFlow v9) | Modele bağlı |
+| [FortiGate](#fortigate) | NetFlow v9 | Gönderir |
+| [Palo Alto Networks](#palo-alto-networks) | NetFlow v9 | Gönderir |
+| [Check Point](#check-point) | NetFlow v5, v9, IPFIX | Göndermez |
+| [Sophos Firewall](#sophos-firewall) | NetFlow v5 | Göndermez |
+| [pfSense](#pfsense) | IPFIX (Plus), NetFlow v9 (CE) | pfSense Plus gönderir, CE göndermez |
+| [OPNsense](#opnsense) | NetFlow v5, v9 | Göndermez |
+| [Ubiquiti ve VyOS](#ubiquiti-ve-vyos) | NetFlow v9, IPFIX | EdgeRouter ve VyOS göndermez |
+| [Linux](#linux) | NetFlow v9, IPFIX | ipt_NETFLOW gönderir, softflowd göndermez |
+
+### MikroTik RouterOS
 
 ```
-/ip traffic-flow set enabled=yes interfaces=all active-flow-timeout=1m
+/ip traffic-flow set enabled=yes interfaces=all active-flow-timeout=1m inactive-flow-timeout=15s
 /ip traffic-flow target add dst-address=192.0.2.10 port=2055 version=9
 ```
 
-IPFIX için `version=ipfix` kullanabilirsiniz. NAT arkasındaki kullanıcıların genel IP/port eşleşmesini kaydetmek için IPFIX önerilir: RouterOS 7, IPFIX şablonunda NAT sonrası adres ve port alanlarını (`/ip traffic-flow ipfix` altındaki `nat-src-address`, `nat-src-port`, `nat-dst-address`, `nat-dst-port`) gönderebilir. Açık olduklarını `/ip traffic-flow ipfix print` ile kontrol edin.
+IPFIX için `version=ipfix` kullanabilirsiniz. NAT arkasındaki kullanıcıların genel adres ve port eşleşmesini kaydetmek için IPFIX önerilir: RouterOS 7, IPFIX şablonunda NAT sonrası adres ve port alanlarını (`/ip traffic-flow ipfix` altındaki `nat-src-address`, `nat-src-port`, `nat-dst-address`, `nat-dst-port`) gönderebilir. Açık olduklarını `/ip traffic-flow ipfix print` ile kontrol edin.
 
-**Cisco IOS (klasik NetFlow)**
+### Cisco IOS ve IOS XE
+
+**Flexible NetFlow** (IOS XE ve güncel IOS sürümleri):
+
+```
+flow exporter NETIO
+ destination 192.0.2.10
+ source GigabitEthernet0/0/1
+ transport udp 2055
+ export-protocol netflow-v9
+ template data timeout 60
+!
+flow monitor NETIO-V4
+ exporter NETIO
+ record netflow ipv4 original-input
+ cache timeout active 60
+ cache timeout inactive 15
+!
+interface GigabitEthernet0/0/1
+ ip flow monitor NETIO-V4 input
+ ip flow monitor NETIO-V4 output
+```
+
+`GigabitEthernet0/0/1` iç ağa bakan arayüzdür; `source` satırındaki arayüzün adresi `ALLOWED_EXPORTERS` listesine yazılır. IPv6 için `record netflow ipv6 original-input` ile ikinci bir monitör tanımlayıp arayüze `ipv6 flow monitor` ekleyin. `export-protocol ipfix` ile IPFIX de gönderilebilir. Hazır `netflow ipv4 original-input` kaydı olmayan platformlarda (ör. bazı Catalyst anahtarlarda) adresleri, portları, protokolü, bayt ve paket sayılarını ve ilk/son paket zamanlarını toplayan bir `flow record` tanımlayın.
+
+**Klasik NetFlow** (eski IOS sürümleri):
 
 ```
 ip flow-export version 9
 ip flow-export destination 192.0.2.10 2055
+ip flow-cache timeout active 1
 !
 interface GigabitEthernet0/1
  ip flow ingress
  ip flow egress
 ```
 
-**Cisco IOS NAT olayları**
+**NAT olayları:** Akış kayıtları NAT bilgisi taşımaz. NAT çevirileri oluşturulduğunda ve silindiğinde ayrı kayıt göndermek için:
 
 ```
 ip nat log translations flow-export v9 udp destination 192.0.2.10 2055
 ```
 
-**Cisco ASA (NSEL)**
+### Cisco ASA ve Firepower
 
 ```
 flow-export destination inside 192.0.2.10 2055
@@ -331,15 +382,153 @@ policy-map global_policy
   flow-export event-type all destination 192.0.2.10
 ```
 
-**Linux (softflowd)**
+ASA, NetFlow v9 üzerinden NSEL kayıtları gönderir: bağlantı açıldığında, kapandığında ve reddedildiğinde birer kayıt oluşur ve bu kayıtlar NAT öncesi ve sonrası adresleri birlikte taşır. Firepower Threat Defense (FTD) cihazlarında aynı ayarlar Firepower Management Center'da FlexConfig ile (`Netflow_Add_Destination` ve `Netflow_Set_Parameters` nesneleri) yapılır.
 
-```bash
-softflowd -i eth0 -n 192.0.2.10:2055 -v 9
+### Juniper SRX
+
+J-Flow ile NetFlow v9 gönderimi:
+
+```
+set services flow-monitoring version9 template NETIO-V4 flow-active-timeout 60
+set services flow-monitoring version9 template NETIO-V4 flow-inactive-timeout 15
+set services flow-monitoring version9 template NETIO-V4 template-refresh-rate seconds 60
+set services flow-monitoring version9 template NETIO-V4 ipv4-template
+set forwarding-options sampling input rate 1
+set forwarding-options sampling family inet output flow-server 192.0.2.10 port 2055
+set forwarding-options sampling family inet output flow-server 192.0.2.10 version9 template NETIO-V4
+set forwarding-options sampling family inet output inline-jflow source-address 192.0.2.1
+set interfaces ge-0/0/1 unit 0 family inet sampling input
+set interfaces ge-0/0/1 unit 0 family inet sampling output
+commit
 ```
 
-Şablonlu protokollerde (v9 ve IPFIX) cihaz şablonlarını gönderene kadar gelen veri paketleri çözülemez ve atlanır. Açılıştan sonraki ilk dakikalarda bu normaldir.
+`ge-0/0/1` iç ağa bakan arayüzdür ve `input rate 1` her paketin örneklenmesini sağlar. J-Flow kayıtları NAT bilgisi taşımaz. MX serisi yönlendiricilerde örnekleme bir `sampling instance` içinde tanımlanıp FPC'ye bağlanır; ayrıntılar için Juniper'ın *inline flow monitoring* belgesine bakın.
 
-**Okunan alanlar**
+### Huawei
+
+NetStream ile NetFlow v9 gönderimi (AR serisi yönlendirici örneği):
+
+```
+system-view
+ ip netstream export version 9
+ ip netstream export source 192.0.2.1
+ ip netstream export host 192.0.2.10 2055
+ ip netstream timeout active 1
+ ip netstream timeout inactive 15
+ interface GigabitEthernet0/0/1
+  ip netstream inbound
+  ip netstream outbound
+```
+
+AR serisinde *active timeout* dakika, *inactive timeout* saniye cinsindendir. Komutlar ürün ailesine (AR, NE, CE, S) ve VRP sürümüne göre değişir; NAT bilgisinin gönderilip gönderilmediği de modele bağlıdır. Cihazınızın NetStream yapılandırma kılavuzuna bakın ve örneklemenin kapalı olduğundan emin olun. Kontrol için `display ip netstream statistic` kullanılabilir.
+
+### FortiGate
+
+FortiOS 7.4.2 ve sonrası:
+
+```
+config system netflow
+    set active-flow-timeout 60
+    set inactive-flow-timeout 15
+    config collectors
+        edit 1
+            set collector-ip 192.0.2.10
+            set collector-port 2055
+            set source-ip 192.0.2.1
+        next
+    end
+end
+config system interface
+    edit "internal"
+        set netflow-sampler both
+    next
+end
+```
+
+`internal` iç ağa bakan arayüzdür; her iç arayüz için `netflow-sampler` ayarını yapın. NAT uygulanan oturumlar NAT şablonlarıyla (ör. `IPV4_NAT`) gönderilir; bu kayıtlarda NAT sonrası adres ve port bulunur.
+
+- Daha eski sürümlerde toplayıcı doğrudan `config system netflow` altında `set collector-ip`, `set collector-port` ve `set source-ip` ile verilir. `active-flow-timeout` değerinin birimini `set active-flow-timeout ?` ile kontrol edin; dakika cinsindense `1` yazın.
+- VDOM kullanıyorsanız yönetim VDOM'u dışındaki VDOM'lar için aynı ayarlar `config system vdom-netflow` altında yapılır.
+- Paketlerin gidip gitmediğini `diagnose sniffer packet any 'host 192.0.2.10 and udp port 2055' 4` ile görebilirsiniz.
+
+### Palo Alto Networks
+
+Ayarlar web arayüzünden yapılır:
+
+1. **Device › Server Profiles › NetFlow** altında bir profil ekleyin. **Active Timeout** değerini 1 dakika yapın ve sunucu olarak `192.0.2.10`, port `2055` girin.
+2. **Network › Interfaces › Ethernet** altında iç ağa bakan arayüzü açın ve **NetFlow Profile** alanında bu profili seçin.
+3. Değişiklikleri **Commit** edin.
+
+NAT uygulanan oturumlar *IPv4 with NAT* şablonlarıyla gönderilir; bu kayıtlarda NAT sonrası adres ve port bulunur. PA-5200, PA-5400 ve PA-7000 serilerinde NetFlow yönetim arayüzünden gönderilemez; **Device › Setup › Services › Service Route Configuration** altında bir servis rotası tanımlayın. Gönderimi `debug log-receiver netflow statistics` komutuyla kontrol edebilirsiniz.
+
+### Check Point
+
+Gaia (clish):
+
+```
+add netflow collector ip 192.0.2.10 port 2055 srcaddr 192.0.2.1 export-format Netflow_V9 enable yes
+save config
+```
+
+- Varsayılan olarak erişim kurallarının izin verdiği bütün trafik gönderilir (`set netflow fwrule 0`). Yalnızca **Track** ayarı *Log* ve *Accounting* olan kuralların trafiğini göndermek için `set netflow fwrule 1` kullanılır.
+- Kümelerde (cluster) her üyede aynı ayarı yapın.
+- Kayıtlar bağlantı kapandığında gönderilir; uzun süren bağlantılar geç görünür. R82'de `set netflow liveconn_interval` ile süren bağlantılar da aralıklarla gönderilir.
+- Kayıtlarda ayrı NAT sonrası adres alanları yoktur.
+
+### Sophos Firewall
+
+Sophos Firewall (SFOS) yalnızca NetFlow v5 gönderir; v5 kayıtları IPv6 ve NAT bilgisi taşımaz. **System › Administration › NetFlow** altında toplayıcı olarak `192.0.2.10`, port `2055` ekleyin. Yalnızca **Log firewall traffic** seçeneği açık olan güvenlik duvarı kurallarına uyan bağlantılar gönderilir; kullanıcı trafiğini geçiren kurallarda bu seçeneği açın.
+
+### pfSense
+
+**pfSense Plus 24.03 ve sonrası:** **Firewall › Packet Flow Data** sayfasında izlemeyi ve dışa aktarmayı açın, kuralların varsayılan olarak izlenmesini seçin ve `192.0.2.10`, port `2055`, protokol **IPFIX** olan bir hedef ekleyin. IPFIX kayıtları RFC 8158 NAT44 olaylarını da içerir. Ayar yalnızca yeni bağlantılara uygulanır; açık bağlantıların da kaydedilmesi için trafiğin az olduğu bir zamanda **Diagnostics › States › Reset States** ile durum tablosunu sıfırlayın.
+
+**pfSense CE:** **System › Package Manager** üzerinden `softflowd` paketini kurun. **Services › softflowd** altında **Interface** olarak LAN arayüzlerini seçin, **Host** `192.0.2.10`, **Port** `2055` ve **NetFlow Version** `9` girin. softflowd NAT bilgisi göndermez.
+
+### OPNsense
+
+**Reporting › NetFlow** sayfasında **Interfaces** alanında LAN ve WAN arayüzlerini seçin, aynı trafiğin iki kez sayılmaması için WAN'ı **Egress only** alanına da ekleyin, **Version** olarak `v9` seçin ve **Destinations** alanına `192.0.2.10:2055` yazın. OPNsense NAT bilgisi göndermez; iç adresler LAN arayüzlerinin kayıtlarında görünür.
+
+### Ubiquiti ve VyOS
+
+**EdgeRouter (EdgeOS) ve VyOS:**
+
+```
+configure
+set system flow-accounting interface eth1
+set system flow-accounting netflow version 9
+set system flow-accounting netflow server 192.0.2.10 port 2055
+commit
+save
+```
+
+`eth1` iç ağa bakan arayüzdür; her arayüz için ayrı bir `interface` satırı ekleyin. Kayıtlar NAT bilgisi taşımaz. VyOS'ta kaynak adres `set system flow-accounting netflow source-ip 192.0.2.1` ile seçilir ve üretimde yerel bellek tablosunun `set system flow-accounting disable-imt` ile kapatılması önerilir. Kontrol için `show flow-accounting interface eth1` kullanılabilir.
+
+**UniFi ağ geçitleri:** UniFi Network 9.1 ve sonrasında **Settings › CyberSecure › Traffic Logging** altında **NetFlow (IPFIX)** açılıp toplayıcı adresi girilir; konsolda dahili depolama gerekir. Ubiquiti'nin belgesi gönderilen verinin örneklenmiş (sampled) olduğunu belirtir; bütün bağlantıların kaydedildiğini **Kayıt arama** sayfasından kontrol edin.
+
+### Linux
+
+**softflowd** bir arayüzdeki trafiği dinleyip akış kaydı gönderir; NAT bilgisi göndermez:
+
+```bash
+softflowd -i eth1 -n 192.0.2.10:2055 -v 9
+```
+
+**ipt_NETFLOW:** Linux sunucuyu NAT yönlendiricisi olarak kullanıyorsanız bu çekirdek modülü akışların yanında NAT çeviri olaylarını da (NAT sonrası adres ve port) gönderir. Modül NAT olayı desteğiyle derlenmiş olmalı (`./configure --enable-natevents`) ve `nf_conntrack` modülü ondan önce yüklenmelidir.
+
+```bash
+# /etc/modprobe.d/ipt_NETFLOW.conf
+options ipt_NETFLOW destination=192.0.2.10:2055 protocol=10 natevents=1 active_timeout=60 inactive_timeout=15
+```
+
+```bash
+iptables -I FORWARD -j NETFLOW
+ip6tables -I FORWARD -j NETFLOW
+```
+
+`protocol=10` IPFIX demektir (`9` NetFlow v9). Kuralları sunucu yeniden başladığında da yüklenecek şekilde kaydedin.
+
+### Okunan alanlar
 
 Temel alanların (adresler, portlar, protokol, bayt ve paket sayıları) yanında şu IPFIX / NetFlow v9 alanları okunur:
 
