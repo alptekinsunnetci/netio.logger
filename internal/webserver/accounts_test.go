@@ -65,6 +65,7 @@ func TestRolesAndUsers(t *testing.T) {
 		{"GET", "/api/users"}, {"POST", "/api/users"}, {"GET", "/api/audit"}, {"GET", "/api/audit/export"},
 		{"POST", "/api/audit/verify"}, {"GET", "/api/tsa-settings"}, {"POST", "/api/tsa-settings"},
 		{"PUT", "/api/users/ayse"}, {"DELETE", "/api/users/ayse"},
+		{"GET", "/api/server-settings"}, {"POST", "/api/server-settings"}, {"POST", "/api/restart"},
 	} {
 		if c := as(h, req[0], req[1], "ayse", "operator-pass-1", "{}").Code; c != http.StatusForbidden {
 			t.Errorf("operator %s %s: %d", req[0], req[1], c)

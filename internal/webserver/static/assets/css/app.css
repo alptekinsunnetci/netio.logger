@@ -1633,7 +1633,8 @@ fieldset {
   letter-spacing: 0.04em;
 }
 
-.stack > .kv-section:first-child {
+.stack > .kv-section:first-child,
+.form-grid > .kv-section:first-child {
   margin-top: 0;
   padding-top: 0;
   border-top: 0;

@@ -67,6 +67,11 @@ type Writer[R any, P Record[R]] struct {
 	// It must not block. Set it before Start.
 	OnClosed func(path string)
 
+	// OnRecover, if set, is called by Recover before it checks the first
+	// file and after every file, with the files checked so far and the
+	// total. It must not block.
+	OnRecover func(done, total int)
+
 	// Owned by the run goroutine (and by Recover before Start).
 	file     *os.File
 	out      *bufio.Writer
@@ -196,7 +201,27 @@ func (w *Writer[R, P]) Recover() error {
 	}
 	w.resumeAt = w.now()
 	current := w.PathFor(w.resumeAt)
-	for _, path := range files {
+	// Every file is read in full, which takes a while when many hours are
+	// waiting (a long TSA outage, or a migration from an old release): say
+	// so, and report progress, so that the wait does not look like a hang.
+	began, lastReport := time.Now(), time.Now()
+	if len(files) > 1 {
+		log.Printf("Recovery: checking %d hourly file(s) in %s", len(files), w.logDir)
+	}
+	progress := func(done int) {
+		if w.OnRecover != nil {
+			w.OnRecover(done, len(files))
+		}
+		if done < len(files) && time.Since(lastReport) >= 15*time.Second {
+			log.Printf("Recovery: %d of %d hourly files checked", done, len(files))
+			lastReport = time.Now()
+		}
+	}
+	progress(0)
+	for i, path := range files {
+		if i > 0 {
+			progress(i)
+		}
 		if path == current {
 			continue // reopened by Start
 		}
@@ -222,6 +247,10 @@ func (w *Writer[R, P]) Recover() error {
 		if lastFile == "" || rel >= lastFile {
 			head, lastFile = c.Sum(), rel
 		}
+	}
+	progress(len(files))
+	if took := time.Since(began); took >= 5*time.Second {
+		log.Printf("Recovery: checked %d hourly file(s) in %s", len(files), took.Round(time.Second))
 	}
 	w.head = head
 	if lastFile != "" {

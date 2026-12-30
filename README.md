@@ -52,7 +52,7 @@ Tek bir statik Go binary'si olarak çalışır; veritabanı veya ek servis gerek
 - **Yedekleme:** Arşivler ve denetim kaydı düzenli aralıklarla yerel bir diske veya SSH ile (rsync) başka bir sunucuya kopyalanır; yedekteki arşivlerin üzerine yazılmaz.
 - **Bildirimler:** Sorunlar (zaman damgası hatası, susan exporter, dolan disk, azalan Zamane kredisi, bozuk arşiv, başarısız yedek…) e-posta, webhook veya Telegram ile bildirilir; çözüldüğünde de haber verilir.
 - **Saklama süresi:** `RETENTION_DAYS` ile belirtilen günden eski arşivler otomatik silinir (varsayılan: kapalı).
-- **Web arayüzü:** Kayıt arama (24 saate, tek adres veya dar blok aranırken 31 güne kadar; herhangi bir uçta IP/CIDR ve port, protokol, yöne göre filtreler), paylaşılabilir sorgu bağlantıları ve CSV dışa aktarma; "Kim kullanıyordu?" NAT sorgusu; DHCP kayıtları; saat saat arşiv takvimi, imzalı arşiv indirme ve tek tıkla doğrulama; uyarılar, akış hızı grafiği, exporter listesi, Zamane kredisi, bildirim, doğrulama ve yedek durumu içeren durum sayfası; TSA ayarları. Açık/koyu tema; HTTPS yerleşiktir.
+- **Web arayüzü:** Kayıt arama (24 saate, tek adres veya dar blok aranırken 31 güne kadar; herhangi bir uçta IP/CIDR ve port, protokol, yöne göre filtreler), paylaşılabilir sorgu bağlantıları ve CSV dışa aktarma; "Kim kullanıyordu?" NAT sorgusu; DHCP kayıtları; saat saat arşiv takvimi, imzalı arşiv indirme ve tek tıkla doğrulama; uyarılar, akış hızı grafiği, exporter listesi, Zamane kredisi, bildirim, doğrulama ve yedek durumu içeren durum sayfası; TSA ayarları; izin listeleri, saklama süresi, bildirim, doğrulama ve yedekleme ayarlarının düzenlenmesi ve servisin yeniden başlatılması. Açık/koyu tema; HTTPS yerleşiktir.
 - **Kullanıcılar ve denetim kaydı:** Yönetici ve operatör rollerinde birden fazla kullanıcı; kaba kuvvete karşı korumalı oturumlu giriş. Girişler, sorgular, dışa aktarmalar, indirmeler ve ayar değişiklikleri kalıcı, hash zincirli bir denetim kaydına yazılır ve `netio.logger audit-verify` ile doğrulanır.
 - **Delil paketi:** Bir sorgunun sonucu; kayıtların geldiği imzalı saatlik arşivler, doğrulama raporu ve bağımsız doğrulama talimatıyla birlikte tek bir ZIP olarak indirilir. Paketin SHA-256 özeti denetim kaydına yazılır.
 - **İzleme:** Prometheus metrikleri (`/metrics`) ve sağlık kontrolü (`/health`).
@@ -157,7 +157,7 @@ sudo /usr/local/sbin/netio-logger-setup help
 - **Bildirimler:** SMTP şifresi `config.env` dosyasına değil, ayrı bir dosyaya (`/etc/netio-logger/smtp_pass`) yazılır.
 - **Yedekleme:** Yerel bir dizin seçilirse dizinin var olduğu ve servis kullanıcısının yazabildiği kontrol edilir (dizin yalnızca siz onaylarsanız oluşturulur; bağlanmamış bir diskin yerine sistem diskine yazılmasın diye) ve dizin servis dosyasında yazılabilir yapılır. `kullanici@sunucu:/yol` biçiminde bir SSH hedefi seçilirse `rsync` ve `ssh` kurulur, gerekirse bir ed25519 anahtarı üretilir, hedef sunucuya eklenecek `authorized_keys` satırı gösterilir ve bağlantı denenebilir.
 - **Güvenlik duvarı:** ufw veya firewalld etkinse NetFlow portu yalnızca izin verilen cihazlara, web portu yalnızca izin verilen ağlara, DHCP syslog portu (UDP ve TCP) yalnızca izin verilen DHCP sunucularına açılır. Eklenen kurallar kaydedilir; kaldırma sırasında yalnızca bunlar silinir, sizin kurallarınıza dokunulmaz.
-- Ayarlar uygulama tarafından `-check-config` ile servis kullanıcısı olarak doğrulanır; ardından servis başlatılır ve `/health` yanıt verene kadar beklenir.
+- Ayarlar uygulama tarafından `-check-config` ile servis kullanıcısı olarak doğrulanır; ardından servis başlatılır ve `/health` `UP` dönene kadar beklenir. Servis açılışta log dizininde bekleyen saatlik dosyaları denetler; uzun bir zaman damgası kesintisinden sonra veya eski bir kurulum taşınırken bu dakikalar sürebilir ve bu sırada gelen akışlar kaydedilemez. Script bu sürede ilerlemeyi gösterir ve servis ilerledikçe bekler; servis durursa, yeniden başlarsa ya da 5 dakika boyunca ilerlemezse güncelleme geri alınır.
 
 **Dosyalar**
 
@@ -193,7 +193,7 @@ curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/
 
 ## Yapılandırma
 
-Ayarlar ortam değişkenleriyle veya komut satırı parametreleriyle verilir; ikisi birden verilirse **parametre geçerlidir**. Kurulum scriptiyle kurulan sistemlerde ayarlar `/etc/netio-logger/config.env` dosyasındadır; değiştirmek için `sudo /usr/local/sbin/netio-logger-setup reconfigure` kullanın.
+Ayarlar ortam değişkenleriyle veya komut satırı parametreleriyle verilir; ikisi birden verilirse **parametre geçerlidir**. Kurulum scriptiyle kurulan sistemlerde ayarlar `/etc/netio-logger/config.env` dosyasındadır; değiştirmek için `sudo /usr/local/sbin/netio-logger-setup reconfigure` kullanın. Akış kabul listesi, saklama süresi, bildirimler, doğrulama ve yedekleme aralığı gibi ayarlar web arayüzünden de değiştirilebilir; bkz. [Sunucu ayarları](#sunucu-ayarları).
 
 | Parametre | Ortam değişkeni | Varsayılan | Açıklama |
 | :--- | :--- | :--- | :--- |
@@ -559,7 +559,7 @@ Zamane bir isteği reddettiğinde [Sistem durumu](#sistem-durumu) sayfası `zama
 
 `RETENTION_DAYS` sıfırdan büyükse, arşiv dizinindeki gün klasörleri (`archive/YYYY/MM/DD`) klasör adındaki tarihe göre o kadar günden eskiyse silinir. Kontrol açılışta ve 6 saatte bir yapılır. Yalnızca `.zip` arşivleri ve yarım kalmış geçici dosyalar silinir; klasörde başka bir dosya varsa klasör bırakılır. DHCP arşivlerine (`archive/dhcp`) aynı süre uygulanır; denetim kaydı silinmez. İmzalanmayı bekleyen dosyalar (`logs/`) hiçbir zaman silinmez. Silinen arşivler `netio_archives_deleted_total` metriğiyle sayılır.
 
-5651 sayılı Kanun kapsamındaki yönetmelikler trafik kayıtlarının en az 1 yıl, erişim sağlayıcılar için en fazla 2 yıl saklanmasını öngörür; kurulum scripti bu nedenle 730 gün önerir ve 365 günden kısa değerler için uyarır. Yükümlülüğünüzün ayrıntısı için güncel mevzuatı kontrol edin ve gerekiyorsa hukuki danışmanlık alın. Varsayılan değer `0`'dır; elle kurulumda arşivler siz ayarlamadıkça silinmez.
+5651 sayılı Kanun kapsamındaki yönetmelikler trafik kayıtlarının en az 1 yıl, erişim sağlayıcılar için en fazla 2 yıl saklanmasını öngörür; kurulum scripti bu nedenle 730 gün önerir ve 365 günden kısa değerler için uyarır. Süre web arayüzünden de değiştirilebilir; kısaltmak ayrıca onay ister. Yükümlülüğünüzün ayrıntısı için güncel mevzuatı kontrol edin ve gerekiyorsa hukuki danışmanlık alın. Varsayılan değer `0`'dır; elle kurulumda arşivler siz ayarlamadıkça silinmez.
 
 ## Web arayüzü ve API
 
@@ -697,9 +697,35 @@ Durum sayfası 10 saniyede bir yenilenir ve şunları gösterir:
 
 ### Ayarlar
 
-Zaman damgası sağlayıcısı (FreeTSA veya TÜBİTAK Zamane) ve Zamane hesap bilgileri buradan değiştirilir (yalnızca yöneticiler). Kayıtlı şifre gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Sunucu adresi, port veya kullanıcı adı değiştirildiğinde şifrenin yeniden girilmesi gerekir; kayıtlı şifre yeni bir sunucuya taşınmaz. Zamane istemcisinin JAR yolu burada yalnızca gösterilir: bu dosya Java ile çalıştırıldığından yolu, web oturumu ele geçirilse bile değiştirilemesin diye yalnızca sunucuda (`netio-logger-setup reconfigure` veya `tsa-config -jar`) ayarlanır. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur. Sayfada ayrıca tema seçimi (sistem, açık, koyu), oturum ve rol bilgisi, şifre değiştirme (arayüzde eklenen kullanıcılar için) ve salt okunur yapılandırma özeti bulunur; diğer ayarlar `netio-logger-setup reconfigure` ile değiştirilir.
+Zaman damgası sağlayıcısı (FreeTSA veya TÜBİTAK Zamane) ve Zamane hesap bilgileri buradan değiştirilir (yalnızca yöneticiler). Kayıtlı şifre gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Sunucu adresi, port veya kullanıcı adı değiştirildiğinde şifrenin yeniden girilmesi gerekir; kayıtlı şifre yeni bir sunucuya taşınmaz. Zamane istemcisinin JAR yolu burada yalnızca gösterilir: bu dosya Java ile çalıştırıldığından yolu, web oturumu ele geçirilse bile değiştirilemesin diye yalnızca sunucuda (`netio-logger-setup reconfigure` veya `tsa-config -jar`) ayarlanır. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur. Sayfada ayrıca tema seçimi (sistem, açık, koyu), oturum ve rol bilgisi, şifre değiştirme (arayüzde eklenen kullanıcılar için), servisin kullandığı yapılandırmanın salt okunur özeti ve yöneticiler için [Sunucu ayarları](#sunucu-ayarları) kartı bulunur. Bu kartta olmayan ayarlar `netio-logger-setup reconfigure` ile değiştirilir.
 
 <img src="docs/images/web-ayarlar.png" alt="Ayarlar: zaman damgası sağlayıcısı TÜBİTAK Zamane seçili" width="720">
+
+### Sunucu ayarları
+
+Yöneticiler, **Ayarlar** sayfasındaki **Sunucu ayarları** kartından `config.env` dosyasındaki şu ayarları değiştirebilir:
+
+| Grup | Ayarlar |
+| :--- | :--- |
+| Akış toplama | `ALLOWED_EXPORTERS`, `LOG_IPV6`, `WORKER_COUNT` |
+| Saklama | `RETENTION_DAYS` |
+| Bildirimler | `EXPORTER_SILENCE_MINUTES`, `ALERT_REPEAT_HOURS`, `ALERT_EMAIL_TO`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_FROM`, `SMTP_USER`, SMTP şifresi, `ALERT_WEBHOOK_URL`, `ALERT_TELEGRAM_TOKEN`, `ALERT_TELEGRAM_CHAT` |
+| Doğrulama ve yedekleme | `VERIFY_INTERVAL_HOURS`, `VERIFY_FULL_DAYS`, `BACKUP_INTERVAL_MINUTES` (yedek hedefi tanımlıysa) |
+| DHCP | `SYSLOG_ALLOWED` (syslog alıcısı açıksa) |
+
+Nasıl çalışır:
+
+- Servis `/etc` altındaki dosyaya yazamadığı için değişiklikler çalışma dizinindeki `panel_settings.env` dosyasına, SMTP şifresi `panel_smtp_pass` dosyasına yazılır. Bu dosyaları yalnızca servis kullanıcısı okuyabilir. Buradaki değerler `config.env` dosyasındakilerin yerine geçer.
+- Değişiklikler **servis yeniden başlatılınca** geçerli olur. Kart, bekleyen değişiklikleri işaretler ve systemd altında çalışan kurulumlarda **Servisi yeniden başlat** düğmesini gösterir. Servis kapanır ve systemd onu kaydedilen ayarlarla yeniden başlatır. Bu sırada birkaç saniye boyunca gelen akışlar kaydedilemez. Oturumlar bellekte tutulduğu için sonrasında yeniden giriş yapmanız gerekir.
+- Değerler kurulum scriptinin kurallarıyla denetlenir. Kaydedilmeden önce yapılandırmanın tamamı doğrulanır.
+- **Saklama süresini kısaltmak** veya süresizden süreliye geçmek ayrıca onay ister: servis yeniden başladığında yeni süreden eski imzalı arşivler kalıcı olarak silinir.
+- **Gizli değerler gösterilmez.** Telegram token'ı maskelenir. Webhook adresinin yalnızca sunucu kısmı görünür. Bunları değiştirmek için yeni değerin tamamını girin; alan olduğu gibi bırakılırsa kayıtlı değer korunur. Kayıtlı SMTP şifresi yalnızca girildiği SMTP sunucusu, portu, bağlantı güvenliği ve kullanıcı adıyla kullanılır. Bunlardan biri değişirse şifrenin yeniden girilmesi gerekir, böylece şifre başka bir sunucuya gönderilemez.
+- **config.env değerlerine dön** düğmesi paneldeki bütün değişiklikleri siler.
+- Her değişiklik, eski ve yeni değerleriyle denetim kaydına yazılır. Gizli değerler için yalnızca "değişti" yazılır.
+- `sudo netio-logger-setup reconfigure` paneldeki değerleri varsayılan olarak sunar, onaylanınca `config.env` dosyasına taşır ve panel dosyalarını siler. `sudo netio-logger-setup status` paneldeki değişiklikleri listeler.
+- **Güvenlik duvarı:** kurulum scripti güvenlik duvarını yönetiyorsa, NetFlow ve syslog portları yalnızca kurulumda girilen `ALLOWED_EXPORTERS` ve `SYSLOG_ALLOWED` adreslerine açılır. Panelden yeni bir cihaz eklediğinizde güvenlik duvarı kuralları değişmez. Yeni adreslerin kuralı için sunucuda `sudo netio-logger-setup reconfigure` çalıştırın.
+
+Dizinler, portlar, HTTPS, web kullanıcısı ve şifresi, sistem kimliği, yedek hedefi ve SSH anahtarı bilerek bu listede yoktur: bir web oturumu ele geçirilse bile dosya yazdırmak veya arşivleri başka yere kopyalatmak için kullanılamasınlar diye yalnızca sunucuda değiştirilirler.
 
 ### API
 
@@ -709,7 +735,7 @@ Arayüzün kullandığı JSON API betiklerden de kullanılabilir. Her uç nokta 
 | :--- | :--- |
 | `POST /api/login` | `{"username": "…", "password": "…"}` ile oturum açar |
 | `POST /api/logout` | Oturumu kapatır |
-| `GET /api/session` | Kullanıcı, rol, giriş yöntemi, oturum bitişi, sistem kimliği, sürüm, sunucu saati ve DHCP kayıtlarının açık olup olmadığı |
+| `GET /api/session` | Kullanıcı, rol, giriş yöntemi, oturum bitişi, sistem kimliği, sürüm, sunucu saati, servisin başlama zamanı ve DHCP kayıtlarının açık olup olmadığı |
 | `GET /api/logs` | Kayıt arama. Aralık: `from` ve `to` (`YYYY-MM-DDTHH:MM[:SS]`, sunucu saati, en çok 24 saat; tek adres veya dar blok filtresiyle 31 gün) ya da tek saat için `date=YYYY-MM-DD&hour=HH`. Filtreler: `ip`, `port`, `proto`, `src_ip`, `src_port`, `dst_ip`, `dst_port`, `nat_ip`, `nat_port`. Sayfalama: `page`, `page_size` (en çok 500) |
 | `GET /api/export` | `/api/logs` ile aynı aralık ve filtrelere uyan tüm kayıtlar, CSV olarak |
 | `GET /api/evidence` | Delil paketi (ZIP). `/api/logs` ile aynı parametreler; NAT sorgusu sonucu için ayrıca `lookup_time` ve `tolerance` |
@@ -739,6 +765,9 @@ Aşağıdakiler yalnızca yöneticiler içindir:
 | `POST /api/credit` | Zamane kredisi: `{"kind": "add", "amount": 10000}` satın alma, `{"kind": "set", "amount": 8500}` güncel bakiye; isteğe bağlı `note` |
 | `POST /api/notify/test` | Ayarlı bütün kanallara test bildirimi gönderir |
 | `POST /api/backup/run` | Yedeklemeyi hemen başlatır |
+| `GET /api/server-settings` | [Sunucu ayarları](#sunucu-ayarları): her ayarın değeri (gizliler maskelenir), kaynağı (`panel`, `config`, `default`), yeniden başlatma bekleyip beklemediği |
+| `POST /api/server-settings` | `{"values": {"RETENTION_DAYS": "1825"}, "smtp_pass": "…"}` ile ayarları kaydeder; verilmeyenler korunur. `{"reset": true}` paneldeki değişiklikleri siler. Saklama süresini kısaltan istek `409` döner ve `"confirm_retention": true` ile yinelenmelidir |
+| `POST /api/restart` | Servisi kaydedilen ayarlarla yeniden başlatır (yalnızca systemd altında; aksi halde `409`) |
 
 ```bash
 # Bir NAT adresi ve portunu kullanan iç istemci (curl şifreyi sorar)
@@ -781,7 +810,7 @@ Son yedeklemenin zamanı, kopyalanan dosya sayısı ve varsa hata Durum sayfası
 
 ## Metrikler ve izleme
 
-`http://SUNUCU:8081/health` sürüm, çalışma süresi, bellek ve ayar özetini JSON olarak döner. `http://SUNUCU:8081/metrics` Prometheus metriklerini sunar. Kurulum scripti bu portu varsayılan olarak yalnızca `127.0.0.1` üzerinde açar (`METRICS_BIND`).
+`http://SUNUCU:8081/health` sürüm, çalışma süresi, bellek ve ayar özetini JSON olarak döner. Servis açılırken, bekleyen saatlik dosyaları denetlediği sürece HTTP 503 ile `{"status":"STARTING","phase":"recovery","done":120,"total":3300,…}` döner; hazır olunca `"status":"UP"` olur. `http://SUNUCU:8081/metrics` Prometheus metriklerini sunar. Kurulum scripti bu portu varsayılan olarak yalnızca `127.0.0.1` üzerinde açar (`METRICS_BIND`).
 
 | Metrik | Açıklama |
 | :--- | :--- |

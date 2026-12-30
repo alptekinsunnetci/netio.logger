@@ -31,6 +31,8 @@ export const ACTIONS = {
   download: ['Arşiv indirme', 'info'],
   verify: ['Doğrulama', 'info'],
   settings: ['Ayar değişikliği', 'warn'],
+  server_settings: ['Sunucu ayarları değişti', 'warn'],
+  restart: ['Servis yeniden başlatıldı', 'warn'],
   credit: ['Kredi bilgisi', 'warn'],
   notify_test: ['Bildirim testi', null],
   backup_run: ['Yedekleme başlatıldı', null],

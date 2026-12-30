@@ -44,7 +44,7 @@
 
 # Windows satır sonlarıyla kaydedilmişse kendini düzelt. "curl | bash" ile
 # çalışınca $0 "bash" olur; bulunulan dizindeki aynı adlı dosyaya dokunulmaz.
-if [ -f "$0" ] && head -n 3 "$0" 2>/dev/null | grep -q 'netio.logger kurulum ve yönetim scripti' &&
+if [ -f "$0" ] && [[ "$(head -n 3 "$0" 2>/dev/null)" == *'netio.logger kurulum ve yönetim scripti'* ]] &&
     grep -q $'\r$' "$0" 2>/dev/null; then
     sed -i 's/\r$//' "$0"
     exec bash "$0" "$@"
@@ -74,7 +74,7 @@ SAFE_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # FILE bu scriptin bir kopyası mı?
 is_setup_script() {
-    [ -f "$1" ] && head -n 3 "$1" 2>/dev/null | grep -q 'netio.logger kurulum ve yönetim scripti'
+    [ -f "$1" ] && [[ "$(head -n 3 "$1" 2>/dev/null)" == *'netio.logger kurulum ve yönetim scripti'* ]]
 }
 
 # Bu scripti yeniden çalıştırmak için kullanıcıya gösterilecek komut.
@@ -568,8 +568,44 @@ CONF_KEYS="SYSTEM_ID LISTEN_PORT ALLOWED_EXPORTERS LOG_IPV6 WORKER_COUNT LOG_DIR
 EXPORTER_SILENCE_MINUTES ALERT_REPEAT_HOURS ALERT_EMAIL_TO SMTP_HOST SMTP_PORT SMTP_TLS SMTP_FROM SMTP_USER SMTP_PASS_FILE ALERT_WEBHOOK_URL ALERT_TELEGRAM_TOKEN ALERT_TELEGRAM_CHAT
 VERIFY_INTERVAL_HOURS VERIFY_FULL_DAYS BACKUP_TARGET BACKUP_SSH_KEY BACKUP_INTERVAL_MINUTES SYSLOG_PORT SYSLOG_ALLOWED SETUP_WEB_TLS SETUP_WEB_ALLOWED"
 
-conf_has() { [ -f "$CONF" ] && grep -q "^$1=" "$CONF"; }
-conf_get() { # KEY -> değer (yoksa boş)
+# Web arayüzünden değiştirilebilen ayarlar (internal/config/panel.go: PanelKeys).
+# Servis bunları çalışma dizinindeki panel_settings.env dosyasına yazar (SMTP
+# şifresini panel_smtp_pass dosyasına); oradaki değerler config.env'dekilerin
+# yerine geçer. reconfigure onları config.env'e taşır ve bu dosyaları siler.
+PANEL_KEYS=" ALLOWED_EXPORTERS LOG_IPV6 WORKER_COUNT RETENTION_DAYS EXPORTER_SILENCE_MINUTES ALERT_REPEAT_HOURS
+ALERT_EMAIL_TO SMTP_HOST SMTP_PORT SMTP_TLS SMTP_FROM SMTP_USER ALERT_WEBHOOK_URL ALERT_TELEGRAM_TOKEN ALERT_TELEGRAM_CHAT
+VERIFY_INTERVAL_HOURS VERIFY_FULL_DAYS BACKUP_INTERVAL_MINUTES SYSLOG_ALLOWED "
+panel_file() { echo "${INSTALL_DIR:-}/panel_settings.env"; }
+panel_pass_file() { echo "${INSTALL_DIR:-}/panel_smtp_pass"; }
+
+# panel_get KEY: web arayüzünde değiştirilmişse değeri yazar; değilse (veya
+# değer geçersizse) 1 döner.
+panel_get() {
+    local f val
+    [[ "$PANEL_KEYS" == *[[:space:]]"$1"[[:space:]]* ]] || return 1
+    f="$(panel_file)"
+    if [ -z "${INSTALL_DIR:-}" ] || [ ! -f "$f" ] || ! grep -q "^$1=" "$f"; then return 1; fi
+    val="$(sed -n "s/^$1=//p" "$f" | tail -n 1)"
+    if [ "$1" = ALERT_WEBHOOK_URL ]; then
+        valid_webhook "$val" || return 1
+    elif ! [[ "$val" =~ ^[A-Za-z0-9._,:/@+-]*$ ]]; then
+        return 1
+    fi
+    printf '%s\n' "$val"
+}
+
+# panel_keys: web arayüzünde değiştirilmiş (geçerli) ayarların adları.
+panel_keys() {
+    local key
+    [ -f "$(panel_file)" ] || return 0
+    for key in $PANEL_KEYS; do
+        if panel_get "$key" >/dev/null; then printf '%s ' "$key"; fi
+    done
+}
+
+conf_has() { panel_get "$1" >/dev/null || { [ -f "$CONF" ] && grep -q "^$1=" "$CONF"; }; }
+conf_get() { # KEY -> değer (yoksa boş); web arayüzündeki değer önce gelir
+    if panel_get "$1"; then return 0; fi
     if [ -f "$CONF" ]; then sed -n "s/^$1=//p" "$CONF" | tail -n 1; fi
 }
 
@@ -840,6 +876,12 @@ ask_alerts() {
         if [ -n "$SMTP_USER" ]; then
             if [ -n "${SMTP_PASS:-}" ]; then
                 SMTP_PASS_NEW="$SMTP_PASS"
+            elif [ -n "${PANEL_SMTP_PASS:-}" ]; then
+                # Web arayüzünde girilen şifre SMTP şifre dosyasına taşınır.
+                if interactive; then
+                    ask_secret SMTP_PASS_NEW "SMTP şifresi (boş bırakılırsa web arayüzünde girilen şifre korunur)" 1 1
+                fi
+                SMTP_PASS_NEW="${SMTP_PASS_NEW:-$PANEL_SMTP_PASS}"
             elif interactive && [ -s "$SMTP_PASS_PATH" ]; then
                 ask_secret SMTP_PASS_NEW "SMTP şifresi (boş bırakılırsa mevcut şifre korunur)" 1 1
             elif interactive; then
@@ -900,6 +942,11 @@ BACKUP_MKDIR=0
 BACKUP_CHOWN=0
 ask_backup() {
     local same=""
+    # Sorulmaz; mevcut değer (veya web arayüzünde değiştirilen) korunur.
+    VERIFY_INTERVAL_HOURS="$(dflt VERIFY_INTERVAL_HOURS 24)"
+    valid_hours "$VERIFY_INTERVAL_HOURS" || die "VERIFY_INTERVAL_HOURS geçersiz: $VERIFY_INTERVAL_HOURS. $HINT"
+    VERIFY_FULL_DAYS="$(dflt VERIFY_FULL_DAYS 30)"
+    valid_days "$VERIFY_FULL_DAYS" || die "VERIFY_FULL_DAYS geçersiz: $VERIFY_FULL_DAYS. $HINT"
     BACKUP_MKDIR=0
     BACKUP_CHOWN=0
     section "Yedekleme"
@@ -1532,17 +1579,56 @@ health_url() {
     echo "http://${host}:${METRICS_PORT}/health"
 }
 
+# wait_healthy, servis /health'ten UP dönene kadar bekler. Servis açılışta
+# log dizininde bekleyen saatlik dosyaları denetler; uzun bir zaman damgası
+# kesintisinden sonra veya eski bir kurulum taşınırken bu dakikalar sürebilir.
+# Bu sırada /health STARTING ve ilerlemeyi döndürür (1.2.4 öncesi sürümler hiç
+# yanıt vermez, yalnızca günlüğe yazar). Servis çalıştığı ve ilerlediği sürece
+# beklenir; süreç durur veya yeniden başlarsa, ya da 5 dakika boyunca ne
+# ilerleme ne günlük satırı gelirse başarısız sayılır.
 wait_healthy() {
-    local url i body
+    local url body t0 now pid pid0="" lines state prev="" moved shown=0 cur total
     url="$(health_url)"
-    for i in $(seq 1 30); do
-        body="$(curl -fsS --max-time 2 "$url" 2>/dev/null || true)"
+    t0="$(date +%s)"
+    moved="$t0"
+    while :; do
+        body="$(curl -sS --max-time 2 "$url" 2>/dev/null || true)"
         if [[ "$body" == *'"status":"UP"'* ]]; then
             return 0
         fi
-        sleep 1
+        now="$(date +%s)"
+        pid="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true)"
+        if [ -z "$pid0" ] && [ "${pid:-0}" != 0 ]; then pid0="$pid"; fi
+        if [ -n "$pid0" ] && [ "$pid" != "$pid0" ]; then
+            warn "Servis açılırken durdu veya yeniden başladı."
+            return 1
+        fi
+        cur="$(sed -n 's/.*"done":\([0-9]*\).*/\1/p' <<<"$body")"
+        total="$(sed -n 's/.*"total":\([0-9]*\).*/\1/p' <<<"$body")"
+        lines="$(journalctl -u "$SERVICE" --since "@$t0" -o cat --no-pager 2>/dev/null | wc -l)"
+        state="${cur:-}/${total:-}/$lines"
+        if [ "$state" != "$prev" ]; then
+            prev="$state"
+            moved="$now"
+        fi
+        if [ $((now - t0)) -ge 10 ] && [ $((now - shown)) -ge 30 ]; then
+            shown="$now"
+            if [ -n "$total" ] && [ "$total" -gt 0 ]; then
+                info "Servis hazırlanıyor: bekleyen saatlik dosyalar denetleniyor ($cur/$total). Bu sırada gelen akışlar kaydedilemez."
+            else
+                info "Servis hazırlanıyor ($((now - t0)) sn). Bu sırada gelen akışlar kaydedilemez."
+            fi
+        fi
+        if [ $((now - moved)) -ge 300 ]; then
+            warn "Servis 5 dakikadır ilerleme göstermiyor."
+            return 1
+        fi
+        if [ $((now - t0)) -ge 21600 ]; then
+            warn "Servis 6 saatte hazır olmadı."
+            return 1
+        fi
+        sleep 2
     done
-    return 1
 }
 
 show_journal() {
@@ -1560,6 +1646,8 @@ backup_current() {
     if [ -f "$BIN" ]; then cp -p "$BIN" "$BACKUP_DIR/netio.logger"; fi
     if [ -d "$CONF_DIR" ]; then cp -a "$CONF_DIR" "$BACKUP_DIR/conf"; fi
     if [ -f "$(tsa_file)" ]; then cp -p "$(tsa_file)" "$BACKUP_DIR/"; fi
+    if [ -f "$(panel_file)" ]; then cp -p "$(panel_file)" "$BACKUP_DIR/"; fi
+    if [ -f "$(panel_pass_file)" ]; then cp -p "$(panel_pass_file)" "$BACKUP_DIR/"; fi
     # Yalnızca son 5 yedeği tut.
     find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -r | tail -n +6 |
         while read -r old; do rm -rf "${BACKUP_ROOT:?}/$old"; done
@@ -1654,6 +1742,10 @@ apply_and_start() {
         write_secret_file "$SMTP_PASS_PATH" "$SMTP_PASS_NEW" "SMTP şifresi"
     elif [ -z "${SMTP_PASS_FILE:-}" ]; then
         rm -f "$SMTP_PASS_PATH"
+    fi
+    if [ -f "$(panel_file)" ] || [ -f "$(panel_pass_file)" ]; then
+        rm -f "$(panel_file)" "$(panel_pass_file)"
+        ok "Web arayüzünde değiştirilen ayarlar $CONF dosyasına taşındı"
     fi
     apply_tls
     apply_tsa
@@ -1867,6 +1959,10 @@ rollback() { # SEBEP
     rm -rf "$CONF_DIR"
     if [ -d "$BACKUP_DIR/conf" ]; then cp -a "$BACKUP_DIR/conf" "$CONF_DIR"; fi
     if [ -f "$BACKUP_DIR/tsa_settings.json" ]; then cp -p "$BACKUP_DIR/tsa_settings.json" "$(tsa_file)"; fi
+    local f
+    for f in "$(panel_file)" "$(panel_pass_file)"; do
+        if [ -f "$BACKUP_DIR/$(basename "$f")" ]; then cp -p "$BACKUP_DIR/$(basename "$f")" "$f"; else rm -f "$f"; fi
+    done
     systemctl daemon-reload
     systemctl start "$SERVICE" 2>/dev/null || true
     sleep 3
@@ -2040,6 +2136,11 @@ cmd_reconfigure() {
     preflight
     ensure_tools
     load_install_dir
+    PANEL_SMTP_PASS=""
+    if [ -s "$(panel_pass_file)" ]; then PANEL_SMTP_PASS="$(head -n 1 "$(panel_pass_file)" | tr -d '\r')"; fi
+    if [ -n "$(panel_keys)" ]; then
+        info "Web arayüzünde değiştirilen ayarlar varsayılan olarak sunulur ve $CONF dosyasına taşınır: $(panel_keys)"
+    fi
     ask_all reconfigure
     section "Port kontrolü"
     check_ports
@@ -2075,9 +2176,11 @@ cmd_status() {
         echo ""
         return
     fi
-    health="$(curl -fsS --max-time 3 "$(health_url)" 2>/dev/null || true)"
+    health="$(curl -sS --max-time 3 "$(health_url)" 2>/dev/null || true)"
     if [[ "$health" == *'"status":"UP"'* ]]; then
         ok "Sağlık: UP, çalışma süresi $(sed -n 's/.*"uptime":"\([^"]*\)".*/\1/p' <<<"$health")"
+    elif [[ "$health" == *'"status":"STARTING"'* ]]; then
+        warn "Sağlık: hazırlanıyor, bekleyen saatlik dosyalar denetleniyor ($(sed -n 's/.*"done":\([0-9]*\).*/\1/p' <<<"$health")/$(sed -n 's/.*"total":\([0-9]*\).*/\1/p' <<<"$health")); bu sırada akışlar kaydedilemez"
     else
         warn "Sağlık kontrolüne yanıt yok: $(health_url)"
     fi
@@ -2103,6 +2206,9 @@ cmd_status() {
     if [ "${SYSLOG_PORT:-0}" -gt 0 ]; then ok "DHCP syslog: ${SYSLOG_PORT}/udp+tcp, izinli: ${SYSLOG_ALLOWED:-herkes}"; fi
     if [ -n "${BACKUP_TARGET:-}" ]; then ok "Yedek hedefi: $BACKUP_TARGET"; fi
     ok "Bildirimler: $(alert_summary)"
+    if [ -n "$(panel_keys)" ] || [ -f "$(panel_pass_file)" ]; then
+        info "Web arayüzünde değiştirilen ayarlar (config.env'dekilerin yerine geçer): $(panel_keys)$(if [ -f "$(panel_pass_file)" ]; then echo SMTP_PASS; fi)"
+    fi
 
     section "Disk"
     du -sh "$LOG_DIR" "$ARCHIVE_DIR" 2>/dev/null | sed 's/^/      /' || true
@@ -2160,7 +2266,8 @@ cmd_uninstall() {
         rm -rf "$CONF_DIR" "$LOG_DIR" "$ARCHIVE_DIR" "$LEGACY_ENV" "$SETUP_CMD"
         rm -rf "${INSTALL_DIR:?}/zamane" "${INSTALL_DIR:?}/tsa_settings.json" "${INSTALL_DIR:?}/license_cache.json" \
             "${INSTALL_DIR:?}/tsa_usage.json" "${INSTALL_DIR:?}/users.json" "${INSTALL_DIR:?}/audit" \
-            "${INSTALL_DIR:?}/backup_known_hosts" "${INSTALL_DIR:?}/backup_ed25519" "${INSTALL_DIR:?}/backup_ed25519.pub"
+            "${INSTALL_DIR:?}/backup_known_hosts" "${INSTALL_DIR:?}/backup_ed25519" "${INSTALL_DIR:?}/backup_ed25519.pub" \
+            "${INSTALL_DIR:?}/panel_settings.env" "${INSTALL_DIR:?}/panel_smtp_pass"
         rmdir "$INSTALL_DIR" 2>/dev/null || warn "$INSTALL_DIR boş değil; kalan dosyalar silinmedi."
         if id "$RUN_USER" >/dev/null 2>&1; then userdel "$RUN_USER" 2>/dev/null || true; fi
         ok "Veriler, ayarlar ve kullanıcı silindi"

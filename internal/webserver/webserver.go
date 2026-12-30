@@ -76,7 +76,10 @@ type Options struct {
 	}
 	// DHCP is the syslog receiver of DHCP logs; nil when SYSLOG_PORT is 0.
 	DHCP interface{ Stats() dhcp.Stats }
-	Now  func() time.Time
+	// Restart stops the service so that its service manager starts it
+	// again with the saved settings; nil when nothing would start it.
+	Restart func(user string)
+	Now     func() time.Time
 }
 
 type server struct {
@@ -178,6 +181,9 @@ func New(o Options) *Server {
 	mux.HandleFunc("POST /api/credit", adminOnly(s.handleCredit))
 	mux.HandleFunc("POST /api/notify/test", adminOnly(s.handleNotifyTest))
 	mux.HandleFunc("POST /api/backup/run", adminOnly(s.handleBackupRun))
+	mux.HandleFunc("GET /api/server-settings", adminOnly(s.handleGetServerSettings))
+	mux.HandleFunc("POST /api/server-settings", adminOnly(s.handleSaveServerSettings))
+	mux.HandleFunc("POST /api/restart", adminOnly(s.handleRestart))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Bilinmeyen API adresi")
 	})
@@ -272,6 +278,7 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"system_id":   s.cfg.SystemID,
 		"version":     s.Version,
 		"server_time": s.Now().Format(time.RFC3339),
+		"started":     s.Started.Format(time.RFC3339Nano), // tells a restarted service apart
 		"dhcp":        s.DHCP != nil,
 	})
 }

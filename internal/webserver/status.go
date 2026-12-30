@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -225,8 +224,8 @@ func (s *server) alertSummary() map[string]any {
 	if s.cfg.SMTPHost != "" {
 		out["smtp"] = fmt.Sprintf("%s:%d (%s)", s.cfg.SMTPHost, s.cfg.SMTPPort, cmp.Or(s.cfg.SMTPTLS, "starttls"))
 	}
-	if u, err := url.Parse(s.cfg.AlertWebhookURL); err == nil && u.Host != "" {
-		out["webhook"] = u.Scheme + "://" + u.Host + "/…" // the path often holds a token
+	if s.cfg.AlertWebhookURL != "" {
+		out["webhook"] = maskWebhook(s.cfg.AlertWebhookURL)
 	}
 	return out
 }

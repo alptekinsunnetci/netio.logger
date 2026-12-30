@@ -4,6 +4,7 @@
 package writer
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -188,8 +189,14 @@ func TestRecoverAfterCrash(t *testing.T) {
 	// Restart two hours later: 10.log must get a rebuilt meta chained to 09.log.
 	clk.set(time.Date(2026, 1, 1, 12, 5, 0, 0, time.Local))
 	w2, _ := newTestWriter(dir, clk)
+	var calls [][2]int
+	w2.OnRecover = func(done, total int) { calls = append(calls, [2]int{done, total}) }
 	if err := w2.Recover(); err != nil {
 		t.Fatal(err)
+	}
+	// Progress before the first file, after each one and at the end.
+	if want := [][2]int{{0, 2}, {1, 2}, {2, 2}}; fmt.Sprint(calls) != fmt.Sprint(want) {
+		t.Errorf("progress = %v, want %v", calls, want)
 	}
 	m10 := verifyFile(t, p10)
 	if m10.PrevHash != m9.HourHash || m10.Records != 2 {

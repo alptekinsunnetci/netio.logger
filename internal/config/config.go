@@ -173,12 +173,35 @@ type Config struct {
 	SyslogAllowed string // comma separated IPs or CIDR prefixes; empty = any
 }
 
-// Load builds the configuration from environment variables; non-empty
-// string and non-zero integer fields of overrides (command line flags) take
-// precedence. LogIPv6 and RetentionDays are not taken from overrides, because
-// their zero values are meaningful; the caller sets them when the flag was
-// given.
+// Load builds the configuration from environment variables and the settings
+// changed in the web UI (PanelFile and PanelSMTPPassFile in the working
+// directory), which take precedence; non-empty string and non-zero integer
+// fields of overrides (command line flags) take precedence over both.
+// LogIPv6 and RetentionDays are not taken from overrides, because their zero
+// values are meaningful; the caller sets them when the flag was given.
 func Load(overrides *Config) *Config {
+	p, err := ReadPanel("")
+	if err != nil {
+		log.Printf("Warning: reading the settings changed in the web UI: %v", err)
+	}
+	return LoadWith(overrides, p)
+}
+
+// LoadWith is Load with the given web UI settings instead of the files; a
+// nil panel uses the environment only.
+func LoadWith(overrides *Config, p *Panel) *Config {
+	lookup := os.LookupEnv
+	if p != nil && len(p.Values) > 0 {
+		lookup = func(key string) (string, bool) {
+			if v, ok := p.Values[key]; ok {
+				return v, true
+			}
+			return os.LookupEnv(key)
+		}
+	}
+	getEnv := func(key, fallback string) string { return getEnvFrom(lookup, key, fallback) }
+	getEnvInt := func(key string, fallback int) int { return getEnvIntFrom(lookup, key, fallback) }
+	getEnvBool := func(key string, fallback bool) bool { return getEnvBoolFrom(lookup, key, fallback) }
 	cfg := &Config{
 		ListenPort:       getEnvInt("LISTEN_PORT", 2055),
 		MetricsPort:      getEnvInt("METRICS_PORT", 8081),
@@ -222,6 +245,9 @@ func Load(overrides *Config) *Config {
 
 		SyslogPort:    getEnvInt("SYSLOG_PORT", 0),
 		SyslogAllowed: getEnv("SYSLOG_ALLOWED", ""),
+	}
+	if p != nil && p.SMTPPass != nil {
+		cfg.SMTPPass, cfg.SMTPPassFile = *p.SMTPPass, ""
 	}
 
 	if o := overrides; o != nil {
@@ -473,15 +499,15 @@ func ParsePrefixes(list, what string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-func getEnv(key, fallback string) string {
-	if value, ok := os.LookupEnv(key); ok {
+func getEnvFrom(lookup func(string) (string, bool), key, fallback string) string {
+	if value, ok := lookup(key); ok {
 		return value
 	}
 	return fallback
 }
 
-func getEnvBool(key string, fallback bool) bool {
-	if value, ok := os.LookupEnv(key); ok {
+func getEnvBoolFrom(lookup func(string) (string, bool), key string, fallback bool) bool {
+	if value, ok := lookup(key); ok {
 		if val, err := ParseBool(value); err == nil {
 			return val
 		}
@@ -501,8 +527,8 @@ func ParseBool(s string) (bool, error) {
 	return false, fmt.Errorf("invalid boolean %q", s)
 }
 
-func getEnvInt(key string, fallback int) int {
-	if value, ok := os.LookupEnv(key); ok {
+func getEnvIntFrom(lookup func(string) (string, bool), key string, fallback int) int {
+	if value, ok := lookup(key); ok {
 		if val, err := strconv.Atoi(strings.TrimSpace(value)); err == nil {
 			return val
 		}

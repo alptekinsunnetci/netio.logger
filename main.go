@@ -27,6 +27,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -59,6 +60,25 @@ const copyright = "Copyright 2026 Alptekin Sünnetci. Licensed under the Apache 
 	"https://github.com/alptekinsunnetci/netio.logger"
 
 var startTime = time.Now()
+
+// startup tells /health what the service is doing before it is ready.
+// Checking the log directory can take minutes after a long timestamp outage
+// or a migration from an old release; the setup script keeps waiting for as
+// long as this makes progress.
+var startup struct {
+	ready       atomic.Bool
+	phase       atomic.Value // string
+	done, total atomic.Int64
+}
+
+// startupProgress returns a writer.OnRecover callback for phase.
+func startupProgress(phase string) func(done, total int) {
+	return func(done, total int) {
+		startup.phase.Store(phase)
+		startup.done.Store(int64(done))
+		startup.total.Store(int64(total))
+	}
+}
 
 func main() {
 	if len(os.Args) > 1 {
@@ -189,8 +209,19 @@ Flags:
 		log.Printf("WARNING: RETENTION_DAYS=%d is shorter than one year; regulations under Law No. 5651 require keeping traffic logs for at least one year", cfg.RetentionDays)
 	}
 
+	// Monitoring first: /health answers "STARTING" with the progress while
+	// the log directory is recovered, so a long recovery is not taken for a
+	// hang.
+	startup.phase.Store("starting")
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("/metrics", promhttp.Handler())
+	metricsMux.HandleFunc("/health", healthHandler(cfg))
+	metricsSrv := newHTTPServer(cfg.MetricsAddr(), metricsMux)
+	go serve("monitoring", metricsSrv)
+
 	// Writer: hourly files + hash chain. Recover before anything else runs.
 	logWriter := writer.New(cfg.LogDir, cfg.SystemID)
+	logWriter.OnRecover = startupProgress("recovery")
 	if err := logWriter.Recover(); err != nil {
 		log.Printf("Warning: recovery incomplete: %v", err)
 	}
@@ -243,6 +274,7 @@ Flags:
 		dhcpLogDir := filepath.Join(cfg.LogDir, webserver.DHCPDir)
 		dhcpArchiveDir := filepath.Join(cfg.ArchiveDir, webserver.DHCPDir)
 		dhcpWriter = writer.NewWriter[dhcp.Record](dhcpLogDir, cfg.SystemID, dhcp.CSVHeader, 5000)
+		dhcpWriter.OnRecover = startupProgress("dhcp recovery")
 		if err := dhcpWriter.Recover(); err != nil {
 			log.Printf("Warning: DHCP log recovery incomplete: %v", err)
 		}
@@ -305,6 +337,18 @@ Flags:
 	if dhcpRecv != nil {
 		webOpts.DHCP = dhcpRecv
 	}
+	// Under systemd (setup.sh writes Restart=always) the web UI may restart
+	// the service to apply the settings changed there: it exits, and systemd
+	// starts it again.
+	restartReq := make(chan string, 1)
+	if os.Getenv("INVOCATION_ID") != "" {
+		webOpts.Restart = func(user string) {
+			select {
+			case restartReq <- user:
+			default:
+			}
+		}
+	}
 	// Background verification of the archives.
 	if cfg.VerifyIntervalHours > 0 {
 		v := &verify.Verifier{
@@ -361,15 +405,15 @@ Flags:
 	} else {
 		go serve("web UI", webSrv)
 	}
-
-	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", promhttp.Handler())
-	metricsMux.HandleFunc("/health", healthHandler(cfg))
-	metricsSrv := newHTTPServer(cfg.MetricsAddr(), metricsMux)
-	go serve("monitoring", metricsSrv)
+	startup.ready.Store(true)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	<-ctx.Done()
+	restartBy := ""
+	select {
+	case <-ctx.Done():
+	case restartBy = <-restartReq:
+		log.Printf("Restarting at the request of %q in the web UI", restartBy)
+	}
 	stop()
 
 	// Stop the inputs first, then flush everything that is already in flight.
@@ -397,7 +441,18 @@ Flags:
 	webSrv.Shutdown(shutdownCtx)
 	metricsSrv.Shutdown(shutdownCtx)
 	log.Println("Shutdown complete")
+	if restartBy != "" {
+		// A non-zero status, so that Restart=on-failure starts it again
+		// too. Deferred calls do not run after os.Exit.
+		cancel()
+		auditLog.Close()
+		os.Exit(exitRestart)
+	}
 }
+
+// exitRestart is the exit status of a restart requested in the web UI
+// (EX_TEMPFAIL).
+const exitRestart = 75
 
 // runIndexer builds the address index of the archives that have none, such
 // as those written by older versions, newest first; and again every six
@@ -460,6 +515,20 @@ func serveTLS(name string, srv *http.Server, certFile, keyFile string) {
 
 func healthHandler(cfg *config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !startup.ready.Load() {
+			phase, _ := startup.phase.Load().(string)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":  "STARTING",
+				"version": version,
+				"phase":   phase,
+				"done":    startup.done.Load(),
+				"total":   startup.total.Load(),
+				"uptime":  time.Since(startTime).Round(time.Second).String(),
+			})
+			return
+		}
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		w.Header().Set("Content-Type", "application/json")
