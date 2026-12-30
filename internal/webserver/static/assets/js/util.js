@@ -324,6 +324,18 @@ export function toast(message, kind = 'info', ms = 4500) {
   setTimeout(() => el.remove(), ms);
 }
 
+let idSeq = 0;
+
+/**
+ * Returns an element id that is unique within the page, for linking
+ * elements through ARIA attributes. A counter rather than a random value:
+ * it cannot collide, and these ids are not secrets.
+ */
+export function uniqueId(prefix) {
+  idSeq += 1;
+  return `${prefix}-${idSeq}`;
+}
+
 /**
  * Opens a modal dialog. Returns {dialog, body, close}. The dialog is
  * removed from the page when it closes.
@@ -332,7 +344,7 @@ export function openDialog({ title, content = [], actions = [], onClose } = {}) 
   const body = h('div', { class: 'dialog-body' }, content);
   const closeBtn = h('button', { class: 'btn btn-icon btn-ghost btn-sm', type: 'button', 'aria-label': 'Kapat' }, icon('x'));
   const foot = h('div', { class: 'dialog-foot' }, actions);
-  const titleId = 'dlg-' + Math.random().toString(36).slice(2);
+  const titleId = uniqueId('dlg-title');
   const dialog = h('dialog', { class: 'dialog', 'aria-labelledby': titleId },
     h('div', { class: 'dialog-head' }, h('h2', { id: titleId, text: title }), closeBtn),
     body,
@@ -422,7 +434,7 @@ export function badge(kind, text, iconName) {
  * setCount(id, n, kind, title)}.
  */
 export function tabs(items, { selected, label, onSelect } = {}) {
-  const uid = 'tabs-' + Math.random().toString(36).slice(2, 8);
+  const base = uniqueId('tabs');
   const ids = items.map((it) => it.id);
   const parts = new Map();
   let cur = null;
@@ -430,9 +442,9 @@ export function tabs(items, { selected, label, onSelect } = {}) {
   const panels = items.map((it) => {
     const count = h('span', { class: 'tab-count', hidden: true });
     const tab = h('button', {
-      class: 'tab', type: 'button', role: 'tab', id: `${uid}-${it.id}`, 'aria-controls': `${uid}-${it.id}-panel`,
+      class: 'tab', type: 'button', role: 'tab', id: `${base}-${it.id}`, 'aria-controls': `${base}-${it.id}-panel`,
     }, it.icon ? icon(it.icon) : null, h('span', { text: it.label }), count);
-    const panel = h('div', { class: 'tab-panel', role: 'tabpanel', id: `${uid}-${it.id}-panel`, 'aria-labelledby': tab.id }, it.panel);
+    const panel = h('div', { class: 'tab-panel', role: 'tabpanel', id: `${base}-${it.id}-panel`, 'aria-labelledby': tab.id }, it.panel);
     tab.addEventListener('click', () => pick(it.id));
     list.append(tab);
     parts.set(it.id, { tab, panel, count });
