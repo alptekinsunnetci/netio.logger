@@ -855,6 +855,7 @@ ask_alerts() {
             warn "SMTP şifresi ağda şifrelenmeden gidecek; mümkünse STARTTLS kullanın."
         fi
     else
+        # shellcheck disable=SC2034 # write_conf okur (conf_opt, dolaylı)
         ALERT_EMAIL_TO="" SMTP_HOST="" SMTP_PORT="" SMTP_TLS="" SMTP_FROM="" SMTP_USER="" SMTP_PASS_FILE=""
     fi
 
@@ -872,6 +873,7 @@ ask_alerts() {
     if [ -n "$ALERT_TELEGRAM_TOKEN" ]; then
         ask ALERT_TELEGRAM_CHAT "Telegram sohbet kimliği (chat id)" "$(dflt ALERT_TELEGRAM_CHAT "")" valid_tg_chat
     else
+        # shellcheck disable=SC2034 # write_conf okur (conf_opt, dolaylı)
         ALERT_TELEGRAM_CHAT=""
     fi
     if interactive && [ -n "$ALERT_EMAIL_TO$ALERT_WEBHOOK_URL$ALERT_TELEGRAM_TOKEN" ]; then
@@ -887,8 +889,9 @@ alert_summary() {
     if [ ${#out[@]} -eq 0 ]; then
         echo "yalnızca web arayüzünde"
     else
-        local IFS=,
-        echo "${out[*]}" | sed 's/,/, /g'
+        local IFS=, joined
+        joined="${out[*]}"
+        echo "${joined//,/, }"
     fi
 }
 
