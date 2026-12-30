@@ -2,6 +2,43 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.3] - 2026-12-30
+
+Zamane'nin ret gerekçesi bazı durumlarda gösterilmiyordu: Kamu SM'nin `tr.gov.…` ile başlayan mesajları "gerekçe yok" diye özetleniyordu. Bu mesajlar artık olduğu gibi görünüyor.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. 1.1.x'ten geliyorsanız 1.2.0'ın güncelleme notları da geçerlidir.
+
+### Düzeltmeler
+
+- Zamane ret gerekçesi bir Java sınıf adıyla başladığında (ör. `tr.gov.tubitak.uekae.esya.tss.server.TssProtokol gelen talep icin basarisiz bitti!`) kesiliyor, hata `PKI status 2 (no reason given …)` olarak gösteriliyordu. Gerekçe artık yalnızca satır sonunda veya aynı satırdaki Java hata adında bitiyor.
+
+### Belgeler
+
+- README'deki Zamane sorun giderme bölümüne eklenenler: yanlış müşteri numarası veya şifreyle görülen ret mesajı, bilgilerin komut satırından (`tsa-config`) yeniden kaydedilmesi ve hatanın ne zaman kalktığı.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
+
 ## [1.2.2] - 2026-12-30
 
 Açık kaynak öncesi sürümlerin zstd ile sıkıştırdığı eski arşivler artık okunabiliyor. 1.2.0 ile gelen arka plan doğrulaması bu arşivleri "doğrulamadan geçmedi" diye gösteriyordu; dosyalar bozuk değildi, yalnızca okunamıyordu.
