@@ -2,6 +2,66 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.0] - 2026-12-30
+
+CGNAT desteği tamamlandı ve "Kim kullanıyordu?" sorgusu eklendi. DHCP kayıtları, birden çok kullanıcı ve rol, kalıcı denetim kaydı, delil paketi, bildirimler, Zamane kredi takibi, arka planda arşiv doğrulama ve yedekleme geldi. Tek adres aramaları artık 31 güne kadar yapılabiliyor.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. Güncellemeden sonra bilmeniz gerekenler:
+
+- **Log biçimi 17 sütuna çıktı.** Yeni sütunlar: `flow_start`, `flow_end`, `nat_event`, `nat_port_start`, `nat_port_end`. Güncellemenin yapıldığı saatin dosyasında eski ve yeni satırlar bir arada bulunur; web arayüzü, `verify` ve dışa aktarma bütün biçimleri okur. Log dosyalarını veya CSV dışa aktarmalarını kendi araçlarınızla işliyorsanız yeni sütunları dikkate alın.
+- **Arka plan doğrulama varsayılan olarak açıktır** (`VERIFY_INTERVAL_HOURS=24`). İlk tur bütün arşivleri okuduğundan büyük arşivlerde saatler sürebilir; servis dosyalar arasında bekleyerek diski yormamaya çalışır.
+- **Mevcut arşivlerin adres dizinleri** açılıştan bir dakika sonra arka planda oluşturulur. Tamamlanana kadar uzun aralıklı aramalar dizini olmayan saatleri baştan sona okur.
+- **Denetim kaydı artık kalıcıdır** ve çalışma dizinindeki `audit/` altına yazılır (önceden yalnızca bellekte ve uygulama logundaydı).
+- Bildirimler, yedekleme ve DHCP kayıtları kapalı başlar. Açmak için `sudo /usr/local/sbin/netio-logger-setup reconfigure` çalıştırın; script yeni ayarları sorar.
+
+### Yeni özellikler
+
+- **CGNAT:** IPFIX NAT olayları (RFC 8158 `natEvent`: NAT44/NAT64 oturumları, adres ve port bağlama, port bloğu ayırma/bırakma, havuz tükenmesi, kota) ve güvenlik duvarı olayları (`firewallEvent`, ASA NSEL) `nat_event` sütununa yazılır. Port blokları (alanlar 361, 362, 364) `nat_port_start`/`nat_port_end` sütunlarına yazılır. Sayaç taşımayan olay kayıtları kaybolmaz.
+- **Cihaz zamanları:** Akışın cihazdaki başlangıç ve bitiş zamanı (NetFlow v5/v9 sistem çalışma süresine göre, IPFIX mutlak veya göreli zaman alanları) milisaniye hassasiyetiyle kaydedilir.
+- **Kim kullanıyordu?:** Genel IP, port ve zamandan o anda bu adresi kullanan iç adresi bulan yeni sayfa. Port blokları, NAT oturumları ve akışlar birlikte değerlendirilir; sonuç "bulundu", "birden çok aday", "olası" veya "kayıt yok" olarak gerekçesiyle gösterilir. Saat farkları için tolerans ve 7 güne kadar geriye bakış verilebilir.
+- **DHCP kayıtları:** `SYSLOG_PORT` ile UDP ve TCP syslog alıcısı. ISC dhcpd, Kea, dnsmasq, MikroTik RouterOS ve FortiGate kiralama iletileri tanınır; kiralamalar ayrı, zincirli ve zaman damgalı saatlik dosyalara (`logs/dhcp`, `archive/dhcp`) yazılır. Yeni **DHCP kayıtları** sayfasında aranır ve dışa aktarılır; kayıt aramasında ve "Kim kullanıyordu?" sayfasında iç adresin o andaki cihazı (MAC adresi, cihaz adı) gösterilir. `SYSLOG_ALLOWED` ile yalnızca belirtilen DHCP sunucuları kabul edilir. Zamane kullanıyorsanız DHCP kaydı gelen her saat bir damga daha harcar.
+- **Adres dizini ve 31 günlük arama:** Her arşivin yanına o saatteki IP adreslerinin dizini (`.zip.idx`) yazılır. Tek bir adres veya /24 (IPv6'da /48) ya da daha dar bir blok arandığında aralık 31 güne kadar uzatılabilir; yalnızca o adresi içeren saatler okunur.
+- **Kullanıcılar ve roller:** Yöneticiler **Kullanıcılar** sayfasından operatör ve yönetici hesapları açar, devre dışı bırakır, siler. Operatörler arama, dışa aktarma, NAT ve DHCP sorgusu, arşiv indirme ve delil paketi işlemlerini yapabilir; ayarlar, kullanıcılar ve denetim kaydı yöneticilere özeldir. Şifreler PBKDF2-SHA256 ile `users.json` dosyasında saklanır; kullanıcılar kendi şifrelerini değiştirebilir. Kurulumdaki `WEB_USER` hesabı yönetici olarak kalır.
+- **Kalıcı denetim kaydı:** Her işlem `audit/YYYY-MM-DD.jsonl` dosyalarına, her olay bir öncekinin özetini taşıyacak şekilde zincirlenerek yazılır. Yeni **Denetim kaydı** sayfasında tarih, kullanıcı, işlem ve metinle aranır, CSV olarak indirilir ve zinciri doğrulanır. Komut satırından: `netio.logger audit-verify [DİZİN]`.
+- **Delil paketi:** Kayıt aramasının veya NAT sorgusunun sonucu; kayıtların geldiği imzalı arşivler, doğrulama raporu (`rapor.txt`, `rapor.json`), bağımsız doğrulama talimatı ve `SHA256SUMS` ile tek ZIP olarak indirilir. Kaynak arşivler pakete konmadan önce doğrulanır; paketin SHA-256 değeri denetim kaydına yazılır.
+- **Bildirimler:** Durum sayfasındaki hata ve uyarılar e-posta (SMTP, STARTTLS varsayılan), webhook (JSON; Slack, Mattermost, Rocket.Chat, Google Chat) veya Telegram ile bildirilir. İki ardışık kontrolde görülen sorunlar bildirilir, çözülünce haber verilir, süren sorunlar `ALERT_REPEAT_HOURS` saatte bir hatırlatılır. Durum sayfasından test bildirimi gönderilebilir.
+- **Susan cihaz uyarısı:** Daha önce akış gönderen bir exporter `EXPORTER_SILENCE_MINUTES` dakika (varsayılan 15) susarsa, bir DHCP sunucusu da en az bir saat susarsa uyarı verilir.
+- **Zamane kredi takibi:** Harcanan damgalar gün gün sayılır. Yönetici satın aldığı krediyi veya Kamu SM'nin gösterdiği bakiyeyi girer; kalan kredi, günlük ortalama ve tahmini bitiş tarihi Durum sayfasında gösterilir. Kredi bitince, 7 günden az kalınca veya son girilen miktarın %10'unun altına inince uyarı verilir.
+- **Arka plan doğrulama:** Arşivler düzenli olarak `verify` ile aynı kontrollerden geçirilir: yeni ve değişen arşivler her turda, diğerleri `VERIFY_FULL_DAYS` günde bir. Bozuk veya kaybolan arşivler hata olarak gösterilir ve bildirilir.
+- **Yedekleme:** `BACKUP_TARGET` ile arşivler ve denetim kaydı düzenli olarak yerel bir dizine (bağlı disk, NAS) veya SSH ile rsync kullanarak başka bir sunucuya kopyalanır. Yedekteki arşivlerin üzerine yazılmaz; bağlanmamış bir diskin yerine sistem diskine yazılmaz. Durum sayfasında son yedek ve hatalar görünür, yedekleme elle de başlatılabilir.
+- **Kurulum scripti:** Bildirim kanallarını (SMTP şifresi ayrı bir dosyada), yedek hedefini (yerel dizin kontrolleri; SSH için rsync kurulumu, ed25519 anahtarı üretme ve bağlantı denemesi) ve DHCP syslog alıcısını sorar. Syslog portunu güvenlik duvarında yalnızca izin verilen DHCP sunucularına açar ve port çakışmalarını kontrol eder. `status` komutu bildirim, yedek ve DHCP ayarlarını da gösterir.
+
+### Değişiklikler
+
+- CSV dışa aktarma 17 sütunludur; eski biçimdeki satırların eksik sütunları boş bırakılır.
+- Kayıt aramasında olay ve cihaz zamanı sütunları yalnızca sonuçta bu bilgiler varsa, DHCP sütunu DHCP kayıtları açıksa görünür.
+- Zaman damgası ayarları yalnızca yöneticiler tarafından görülür ve değiştirilir.
+- Durum sayfasına Zamane kredisi, bildirimler, doğrulama ve yedekleme kartları eklendi.
+- `-check-config` bildirim, doğrulama, yedekleme ve DHCP ayarlarını da kontrol eder. Syslog portu NetFlow, web veya izleme portuyla aynı olamaz.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
+
 ## [1.1.2] - 2026-12-30
 
 Zaman damgası alınamadığında davranış düzeltildi: Zamane kredisi bittiğinde veya sağlayıcı erişilemez olduğunda bekleyen dosyalar için artık art arda istek gönderilmiyor ve hata nedeni açıkça gösteriliyor. Zamane kullanıyorsanız güncellemeniz önerilir.
