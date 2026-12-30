@@ -1,41 +1,71 @@
 /* Copyright 2026 Alptekin Sünnetci · SPDX-License-Identifier: Apache-2.0 */
-// Settings: the timestamp provider and the server settings (administrators),
-// the theme, the session and its password, the configuration in use (read
-// only) and about.
+// Settings, in tabs: general (theme, session, own password, about), the
+// timestamp provider, collection and storage, and notifications (the last
+// three for administrators), and the configuration in use (read only).
 
 import { api } from '../api.js';
-import { h, icon, alertBox, badge, spinner, toast, openDialog, fmtInt, fmtServerTime } from '../util.js';
+import { h, icon, alertBox, badge, spinner, toast, openDialog, tabs, fmtInt, fmtServerTime } from '../util.js';
 
 const ZAMANE_CLIENT = 'https://yazilim.kamusm.gov.tr/sites/all/modules/pubdlcnt/pubdlcnt.php?fid=114';
 
 export function mount(root, params, ctx) {
-  const tsaBody = h('div', { class: 'card-body' }, h('div', { class: 'page-loading' }, spinner(), 'Yükleniyor…'));
-  const serverBody = h('div', { class: 'card-body' }, h('div', { class: 'page-loading' }, spinner(), 'Yükleniyor…'));
-  const configBody = h('div', { class: 'card-body' }, h('div', { class: 'page-loading' }, spinner(), 'Yükleniyor…'));
-
+  const loadingBody = () => h('div', { class: 'card-body' }, h('div', { class: 'page-loading' }, spinner(), 'Yükleniyor…'));
   const card = (iconName, title, sub, body) => h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('div', {}, h('h2', { class: 'card-title' }, icon(iconName), title),
       sub ? h('div', { class: 'card-sub', text: sub }) : null)), body);
 
   const admin = ctx.session?.role === 'admin';
   const ownPassword = ctx.session && !ctx.session.builtin;
-  root.append(
-    admin ? card('stamp', 'Zaman damgası sağlayıcısı', 'Her saatlik dosya, saat kapandığında seçilen sağlayıcıdan zaman damgası alınarak imzalanır. Değişiklik bir sonraki dosyadan itibaren geçerlidir.', tsaBody) : null,
-    admin ? card('server', 'Sunucu ayarları', 'Yapılandırma dosyasındaki (config.env) ayarların bir kısmı buradan değiştirilir ve servis yeniden başlatılınca geçerli olur. Dizinler, portlar, HTTPS, web kullanıcısı ve yedek hedefi güvenlik nedeniyle yalnızca sunucuda değiştirilir.', serverBody) : null,
-    h('div', { class: 'grid-2' },
-      h('div', { class: 'stack' },
-        card('monitor', 'Görünüm', null, h('div', { class: 'card-body' }, themePicker())),
-        card('user', 'Oturum', null, h('div', { class: 'card-body' }, sessionInfo(ctx.session))),
-        ownPassword ? card('key', 'Şifremi değiştir', 'Şifre değişince açık oturumlarınız kapanır; yeni şifreyle tekrar giriş yaparsınız.', h('div', { class: 'card-body' }, passwordForm())) : null),
-      card('book', 'Hakkında', null, h('div', { class: 'card-body' }, about(ctx.session)))),
-    card('sliders', 'Yapılandırma', 'Servisin şu an kullandığı değerler (salt okunur). Yöneticiler bir kısmını Sunucu ayarları kartından değiştirebilir; diğerleri sunucuda netio-logger-setup reconfigure ile değiştirilir.', configBody));
+  const tsaBody = loadingBody();
+  const configBody = loadingBody();
+  const server = admin ? serverSettings(ctx.session) : null;
+  const restartNote = 'Değişiklikler servis yeniden başlatılınca geçerli olur.';
+
+  const items = [
+    {
+      id: 'general', label: 'Genel', icon: 'user', panel: h('div', { class: 'grid-2' },
+        h('div', { class: 'stack' },
+          card('monitor', 'Görünüm', null, h('div', { class: 'card-body' }, themePicker())),
+          card('user', 'Oturum', null, h('div', { class: 'card-body' }, sessionInfo(ctx.session))),
+          ownPassword ? card('key', 'Şifremi değiştir', 'Şifre değişince açık oturumlarınız kapanır; yeni şifreyle tekrar giriş yaparsınız.', h('div', { class: 'card-body' }, passwordForm())) : null),
+        card('book', 'Hakkında', null, h('div', { class: 'card-body' }, about(ctx.session)))),
+    },
+    admin ? {
+      id: 'tsa', label: 'Zaman damgası', icon: 'stamp',
+      panel: card('stamp', 'Zaman damgası sağlayıcısı', 'Her saatlik dosya, saat kapandığında seçilen sağlayıcıdan zaman damgası alınarak imzalanır. Değişiklik bir sonraki dosyadan itibaren geçerlidir.', tsaBody),
+    } : null,
+    admin ? {
+      id: 'collection', label: 'Toplama ve saklama', icon: 'router',
+      panel: card('router', 'Toplama ve saklama', `${restartNote} Dizinler, portlar, HTTPS, web kullanıcısı ve yedek hedefi güvenlik nedeniyle yalnızca sunucuda (netio-logger-setup reconfigure) değiştirilir.`, server.bodies.collection),
+    } : null,
+    admin ? {
+      id: 'alerts', label: 'Bildirimler', icon: 'bell',
+      panel: card('bell', 'Bildirimler', `Sorunlar (zaman damgası hatası, susan cihaz, dolan disk, bozuk arşiv…) web arayüzünün yanı sıra bu kanallardan bildirilir. ${restartNote}`, server.bodies.alerts),
+    } : null,
+    {
+      id: 'config', label: 'Yapılandırma', icon: 'sliders',
+      panel: card('sliders', 'Yapılandırma', admin
+        ? 'Servisin şu an kullandığı değerler (salt okunur). Bir kısmı Toplama ve saklama ile Bildirimler sekmelerinden, diğerleri sunucuda netio-logger-setup reconfigure ile değiştirilir.'
+        : 'Servisin şu an kullandığı değerler (salt okunur).', configBody),
+    },
+  ].filter(Boolean);
+  const tabBar = tabs(items, {
+    selected: params.get('tab'),
+    label: 'Ayar grupları',
+    onSelect: (id) => ctx.setParams(new URLSearchParams(id === 'general' ? '' : { tab: id }), { replace: true }),
+  });
+  root.append(...[server?.notice, tabBar.el].filter(Boolean));
 
   if (admin) {
     loadTSA(tsaBody);
-    loadServer(serverBody, ctx.session);
+    server.load();
   }
   loadConfig(configBody);
-  return {};
+  return {
+    update(p) {
+      tabBar.select(p.get('tab'));
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -142,12 +172,13 @@ async function loadTSA(body) {
 }
 
 // ---------------------------------------------------------------------------
-// Server settings (config.env)
+// Server settings (config.env): two tabs, one form each
 // ---------------------------------------------------------------------------
 
 const RESTART_POLL_MS = 2000;
 const RESTART_WAIT_MS = 10 * 60 * 1000;
 const FIREWALL_HINT = 'setup.sh güvenlik duvarını yönetiyorsa yeni adresler için sunucuda netio-logger-setup reconfigure da çalıştırın.';
+const SMTP_TARGET = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_TLS', 'SMTP_USER'];
 
 // confirmDialog resolves to true when the user confirms.
 function confirmDialog({ title, content, ok, danger = false }) {
@@ -170,139 +201,41 @@ function confirmDialog({ title, content, ok, danger = false }) {
   });
 }
 
-async function loadServer(body, session) {
-  let st;
-  try {
-    st = await api('/api/server-settings');
-  } catch (err) {
-    body.replaceChildren(alertBox('error', 'Ayarlar alınamadı.', err.message));
-    return;
+/**
+ * The settings of config.env the web UI may change, in two tabs: collection
+ * and storage, and notifications. Each tab saves only its own settings; the
+ * notice of a pending restart is shown above the tabs.
+ */
+function serverSettings(session) {
+  const loadingBody = () => h('div', { class: 'card-body' }, h('div', { class: 'page-loading' }, spinner(), 'Yükleniyor…'));
+  const notice = h('div');
+  const bodies = { collection: loadingBody(), alerts: loadingBody() };
+  const forms = {};
+  let st = null;
+
+  // render shows next. After a tab is saved the other one is rebuilt only
+  // when it has no unsaved changes.
+  function render(next, saved) {
+    st = next;
+    notice.replaceChildren(pendingNotice(st, session) || '');
+    for (const group of Object.keys(bodies)) {
+      if (saved && group !== saved && forms[group]?.dirty) continue;
+      forms[group] = buildForm(group);
+      bodies[group].replaceChildren(forms[group].el);
+    }
   }
-  renderServer(body, st, session);
-}
 
-function renderServer(body, st, session) {
-  const byKey = Object.fromEntries(st.settings.map((s) => [s.key, s]));
-  const inputs = {};
+  async function load() {
+    try {
+      render(await api('/api/server-settings'));
+    } catch (err) {
+      for (const body of Object.values(bodies)) body.replaceChildren(alertBox('error', 'Ayarlar alınamadı.', err.message));
+    }
+  }
 
-  const marks = (s) => [
-    s.source === 'panel' ? [' ', h('span', { title: 'Web arayüzünde değiştirildi; config.env değerinin yerine geçer' }, badge('info', 'panelden'))] : null,
-    s.pending ? [' ', h('span', { title: 'Kaydedildi; servis yeniden başlatılınca geçerli olur' }, badge('warn', 'bekliyor'))] : null,
-  ];
-  const hintOf = (key, hint) => h('span', { class: 'field-hint' }, hint ? `${hint} ` : null, h('code', { text: key }));
-  const field = (key, label, { hint, full, mono, type = 'text', ...attrs } = {}) => {
-    const input = h('input', { class: mono ? 'input mono' : 'input', id: `cfg-${key}`, type, autocomplete: 'off', spellcheck: 'false', ...attrs });
-    input.value = byKey[key].value;
-    inputs[key] = input;
-    return h('div', { class: full ? 'field full' : 'field' },
-      h('label', { for: input.id }, label, marks(byKey[key])), input, hintOf(key, hint));
-  };
-  const number = (key, label, min, max, opts = {}) => field(key, label, { type: 'number', inputmode: 'numeric', min, max, step: 1, ...opts });
-  const section = (text) => h('div', { class: 'kv-section full', text });
-
-  // IPv6: a checkbox.
-  const ipv6 = h('input', { type: 'checkbox', id: 'cfg-LOG_IPV6' });
-  ipv6.checked = byKey.LOG_IPV6.value === 'true';
-  inputs.LOG_IPV6 = { get value() { return ipv6.checked ? 'true' : 'false'; } };
-  const ipv6Field = h('div', { class: 'field' },
-    h('span', { class: 'field-label' }, 'IPv6', marks(byKey.LOG_IPV6)),
-    h('label', { class: 'checkbox' }, ipv6, 'IPv6 akışlarını da kaydet'),
-    hintOf('LOG_IPV6'));
-
-  // SMTP security: a choice.
-  const tls = h('select', { class: 'select', id: 'cfg-SMTP_TLS' },
-    h('option', { value: 'starttls', text: 'STARTTLS (çoğunlukla 587)' }),
-    h('option', { value: 'tls', text: 'Doğrudan TLS (çoğunlukla 465)' }),
-    h('option', { value: 'none', text: 'Şifrelemesiz (yalnızca iç ağ, 25)' }));
-  tls.value = byKey.SMTP_TLS.value || 'starttls';
-  inputs.SMTP_TLS = tls;
-  const tlsField = h('div', { class: 'field' }, h('label', { for: tls.id }, 'Bağlantı güvenliği', marks(byKey.SMTP_TLS)), tls, hintOf('SMTP_TLS'));
-
-  const fields = [
-    section('Akış toplama'),
-    field('ALLOWED_EXPORTERS', 'İzin verilen cihazlar', {
-      full: true, mono: true, placeholder: 'Boş: her adres kabul edilir',
-      hint: `Akış gönderen router/firewall adresleri; virgülle ayrılmış IP veya CIDR. ${FIREWALL_HINT}`,
-    }),
-    ipv6Field,
-    number('WORKER_COUNT', 'Çözümleyici iş parçacığı', 1, 1024),
-
-    section('Saklama'),
-    number('RETENTION_DAYS', 'Saklama süresi (gün)', 0, 36500, {
-      hint: '0 = süresiz. 5651 kapsamında en az 365 gün. Kısaltmak, süresi dolan imzalı arşivleri siler.',
-    }),
-
-    section('Bildirimler'),
-    number('EXPORTER_SILENCE_MINUTES', 'Susan cihaz uyarısı (dakika)', 0, 10080, { hint: '0 = kapalı.' }),
-    number('ALERT_REPEAT_HOURS', 'Uyarı tekrarı (saat)', 0, 8760, { hint: '0 = bir kez.' }),
-    field('ALERT_EMAIL_TO', 'E-posta alıcıları', { full: true, mono: true, placeholder: 'Boş: e-posta gönderilmez', hint: 'Virgülle ayrılmış adresler.' }),
-    field('SMTP_HOST', 'SMTP sunucusu', { mono: true, placeholder: 'smtp.ornek.com.tr' }),
-    number('SMTP_PORT', 'SMTP portu', 1, 65535),
-    tlsField,
-    field('SMTP_FROM', 'Gönderen adresi', { mono: true, placeholder: 'netio@ornek.com.tr' }),
-    field('SMTP_USER', 'SMTP kullanıcı adı', { mono: true, hint: 'Kimlik doğrulama yoksa boş.' }),
-  ];
-
-  // The stored SMTP password is only kept for the server, port, security
-  // and user it was entered for; the server refuses to move it.
-  const smtpPass = h('input', { class: 'input', id: 'cfg-SMTP_PASS', type: 'password', autocomplete: 'new-password' });
-  const passMarks = marks({ source: st.smtp_pass.source, pending: st.smtp_pass.pending });
-  fields.push(h('div', { class: 'field' }, h('label', { for: smtpPass.id }, 'SMTP şifresi', passMarks), smtpPass,
-    hintOf('SMTP_PASS', st.smtp_pass.set ? 'Boş bırakılırsa kayıtlı şifre korunur.' : null)));
-  const smtpTarget = () => ['SMTP_HOST', 'SMTP_PORT', 'SMTP_TLS', 'SMTP_USER'].map((k) => inputs[k].value.trim()).join('\n');
-  const savedTarget = smtpTarget();
-  const syncPass = () => {
-    const moved = smtpTarget() !== savedTarget;
-    smtpPass.placeholder = !st.smtp_pass.set ? '' : moved ? 'Şifreyi yeniden girin' : 'Kayıtlı şifre korunur';
-  };
-  ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER'].forEach((k) => inputs[k].addEventListener('input', syncPass));
-  tls.addEventListener('change', syncPass);
-  syncPass();
-
-  fields.push(
-    field('ALERT_WEBHOOK_URL', 'Webhook adresi', {
-      full: true, mono: true, placeholder: 'https://…',
-      hint: byKey.ALERT_WEBHOOK_URL.value ? 'Kayıtlı adresin yolu gizlidir; değiştirmek için adresin tamamını girin, kaldırmak için boşaltın.' : '"text" alanı olan bir JSON POST gönderilir (Slack, Mattermost, Google Chat…).',
-    }),
-    field('ALERT_TELEGRAM_TOKEN', 'Telegram bot token', {
-      mono: true, placeholder: '123456789:AAF…',
-      hint: byKey.ALERT_TELEGRAM_TOKEN.value ? 'Kayıtlı token gizlidir; değiştirmek için yenisini girin.' : '@BotFather\'ın verdiği token.',
-    }),
-    field('ALERT_TELEGRAM_CHAT', 'Telegram sohbet kimliği', { mono: true, placeholder: '-100… veya @kanal' }),
-
-    section('Doğrulama ve yedekleme'),
-    number('VERIFY_INTERVAL_HOURS', 'Arşiv doğrulama aralığı (saat)', 0, 8760, { hint: '0 = kapalı.' }),
-    number('VERIFY_FULL_DAYS', 'Yeniden doğrulama (gün)', 0, 36500, { hint: 'Doğrulanmış bir arşiv bu kadar günde bir yeniden doğrulanır.' }),
-    number('BACKUP_INTERVAL_MINUTES', 'Yedekleme aralığı (dakika)', 5, 10080, {
-      disabled: !st.backup, hint: st.backup ? null : 'Yedek hedefi tanımlı değil; hedef sunucuda ayarlanır.',
-    }),
-
-    section('DHCP kayıtları'),
-    field('SYSLOG_ALLOWED', 'İzin verilen DHCP sunucuları', {
-      full: true, mono: true, disabled: !st.syslog, placeholder: st.syslog ? 'Boş: her adres kabul edilir' : '',
-      hint: st.syslog ? `Virgülle ayrılmış IP veya CIDR. ${FIREWALL_HINT}` : 'Syslog alıcısı kapalı; portu (SYSLOG_PORT) sunucuda açılır.',
-    }));
-
-  const panelChanged = st.settings.some((s) => s.source === 'panel') || st.smtp_pass.source === 'panel';
-  const notice = st.pending ? alertBox('warn', 'Yeniden başlatma bekleniyor.', h('span', {},
-    'Kaydedilen değişiklikler servis yeniden başlatılınca geçerli olur.',
-    st.restart ? null : [' Sunucuda: ', h('code', { text: 'sudo systemctl restart netio-logger' })])) : null;
-  const result = h('div', { hidden: true });
-  const saveBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, icon('check'), 'Kaydet');
-  const restartBtn = st.restart && st.pending
-    ? h('button', { class: 'btn btn-secondary', type: 'button', onclick: () => restartService(session) }, icon('refresh'), 'Servisi yeniden başlat')
-    : null;
-  const resetBtn = panelChanged
-    ? h('button', { class: 'btn btn-ghost', type: 'button', title: 'Panelden yapılan değişiklikleri siler; config.env değerleri geçerli olur' }, icon('history'), 'config.env değerlerine dön')
-    : null;
-
-  const fail = (err) => {
-    result.replaceChildren(alertBox('error', 'Kaydedilemedi.', err.message));
-    result.hidden = false;
-  };
   // A shorter retention period deletes archives: the server asks for a
   // confirmation (409), which is given here.
-  const send = async (payload) => {
+  async function send(payload) {
     try {
       return await api('/api/server-settings', { method: 'POST', body: payload });
     } catch (err) {
@@ -319,45 +252,178 @@ function renderServer(body, st, session) {
       if (!ok) return null;
       return api('/api/server-settings', { method: 'POST', body: { ...payload, confirm_retention: true } });
     }
-  };
-  const done = (next, message) => {
-    if (!next) return;
-    renderServer(body, next, session);
-    toast(message, 'good');
-  };
+  }
 
-  const form = h('form', { class: 'stack', novalidate: true },
-    h('div', { class: 'form-grid' }, fields),
-    result,
-    h('div', { class: 'form-actions' }, saveBtn, restartBtn, resetBtn));
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    saveBtn.disabled = true;
-    result.hidden = true;
-    try {
-      const values = Object.fromEntries(st.settings.map((s) => [s.key, inputs[s.key].value]));
-      done(await send({ values, smtp_pass: smtpPass.value }), 'Ayarlar kaydedildi; servis yeniden başlatılınca geçerli olur');
-    } catch (err) {
-      fail(err);
-    } finally {
-      saveBtn.disabled = false;
-    }
-  });
-  resetBtn?.addEventListener('click', async () => {
+  async function reset() {
     const ok = await confirmDialog({
       title: 'config.env değerlerine dönülsün mü?',
-      content: [h('p', { text: 'Panelden yapılan tüm değişiklikler (SMTP şifresi dahil) silinir; servis yeniden başlatılınca yapılandırma dosyasındaki değerler geçerli olur.' })],
+      content: [h('p', { text: 'Web arayüzünden yapılan tüm değişiklikler (iki sekmedeki ayarlar ve SMTP şifresi) silinir; servis yeniden başlatılınca yapılandırma dosyasındaki değerler geçerli olur.' })],
       ok: 'Değişiklikleri sil',
       danger: true,
     });
     if (!ok) return;
     try {
-      done(await send({ reset: true }), 'Panel değişiklikleri silindi');
+      const next = await send({ reset: true });
+      if (!next) return;
+      render(next);
+      toast('Web arayüzündeki değişiklikler silindi', 'good');
     } catch (err) {
-      fail(err);
+      toast(err.message, 'error', 8000);
     }
-  });
-  body.replaceChildren(h('div', { class: 'stack' }, notice, form));
+  }
+
+  function buildForm(group) {
+    const byKey = Object.fromEntries(st.settings.map((s) => [s.key, s]));
+    const inputs = {};
+    const marks = (s) => [
+      s.source === 'panel' ? [' ', h('span', { title: 'Web arayüzünde değiştirildi; config.env değerinin yerine geçer' }, badge('info', 'panelden'))] : null,
+      s.pending ? [' ', h('span', { title: 'Kaydedildi; servis yeniden başlatılınca geçerli olur' }, badge('warn', 'bekliyor'))] : null,
+    ];
+    const hintOf = (key, hint) => h('span', { class: 'field-hint' }, hint ? `${hint} ` : null, h('code', { text: key }));
+    const field = (key, label, { hint, full, mono, type = 'text', ...attrs } = {}) => {
+      const input = h('input', { class: mono ? 'input mono' : 'input', id: `cfg-${key}`, type, autocomplete: 'off', spellcheck: 'false', ...attrs });
+      input.value = byKey[key].value;
+      inputs[key] = input;
+      return h('div', { class: full ? 'field full' : 'field' }, h('label', { for: input.id }, label, marks(byKey[key])), input, hintOf(key, hint));
+    };
+    const number = (key, label, min, max, opts = {}) => field(key, label, { type: 'number', inputmode: 'numeric', min, max, step: 1, ...opts });
+    const section = (text) => h('div', { class: 'kv-section full', text });
+
+    let fields;
+    let smtpPass = null;
+    if (group === 'collection') {
+      const ipv6 = h('input', { type: 'checkbox', id: 'cfg-LOG_IPV6' });
+      ipv6.checked = byKey.LOG_IPV6.value === 'true';
+      inputs.LOG_IPV6 = { get value() { return ipv6.checked ? 'true' : 'false'; } };
+      fields = [
+        section('Akış toplama'),
+        field('ALLOWED_EXPORTERS', 'İzin verilen cihazlar', {
+          full: true, mono: true, placeholder: 'Boş: her adres kabul edilir',
+          hint: `Akış gönderen router/firewall adresleri; virgülle ayrılmış IP veya CIDR. ${FIREWALL_HINT}`,
+        }),
+        h('div', { class: 'field' },
+          h('span', { class: 'field-label' }, 'IPv6', marks(byKey.LOG_IPV6)),
+          h('label', { class: 'checkbox' }, ipv6, 'IPv6 akışlarını da kaydet'),
+          hintOf('LOG_IPV6')),
+        number('WORKER_COUNT', 'Çözümleyici iş parçacığı', 1, 1024),
+        section('Saklama'),
+        number('RETENTION_DAYS', 'Saklama süresi (gün)', 0, 36500, {
+          hint: '0 = süresiz. 5651 kapsamında en az 365 gün. Kısaltmak, süresi dolan imzalı arşivleri siler.',
+        }),
+        section('Doğrulama ve yedekleme'),
+        number('VERIFY_INTERVAL_HOURS', 'Arşiv doğrulama aralığı (saat)', 0, 8760, { hint: '0 = kapalı.' }),
+        number('VERIFY_FULL_DAYS', 'Yeniden doğrulama (gün)', 0, 36500, { hint: 'Doğrulanmış bir arşiv bu kadar günde bir yeniden doğrulanır.' }),
+        number('BACKUP_INTERVAL_MINUTES', 'Yedekleme aralığı (dakika)', 5, 10080, {
+          disabled: !st.backup, hint: st.backup ? null : 'Yedek hedefi tanımlı değil; hedef sunucuda ayarlanır.',
+        }),
+        section('DHCP kayıtları'),
+        field('SYSLOG_ALLOWED', 'İzin verilen DHCP sunucuları', {
+          full: true, mono: true, disabled: !st.syslog, placeholder: st.syslog ? 'Boş: her adres kabul edilir' : '',
+          hint: st.syslog ? `Virgülle ayrılmış IP veya CIDR. ${FIREWALL_HINT}` : 'Syslog alıcısı kapalı; portu (SYSLOG_PORT) sunucuda açılır.',
+        }),
+      ];
+    } else {
+      const tls = h('select', { class: 'select', id: 'cfg-SMTP_TLS' },
+        h('option', { value: 'starttls', text: 'STARTTLS (çoğunlukla 587)' }),
+        h('option', { value: 'tls', text: 'Doğrudan TLS (çoğunlukla 465)' }),
+        h('option', { value: 'none', text: 'Şifrelemesiz (yalnızca iç ağ, 25)' }));
+      tls.value = byKey.SMTP_TLS.value || 'starttls';
+      inputs.SMTP_TLS = tls;
+      // The stored SMTP password is only kept for the server, port,
+      // security and user it was entered for; the server refuses to move it.
+      smtpPass = h('input', { class: 'input', id: 'cfg-SMTP_PASS', type: 'password', autocomplete: 'new-password' });
+      fields = [
+        section('Uyarılar'),
+        number('EXPORTER_SILENCE_MINUTES', 'Susan cihaz uyarısı (dakika)', 0, 10080, { hint: '0 = kapalı.' }),
+        number('ALERT_REPEAT_HOURS', 'Uyarı tekrarı (saat)', 0, 8760, { hint: '0 = bir kez.' }),
+        section('E-posta'),
+        field('ALERT_EMAIL_TO', 'Alıcılar', { full: true, mono: true, placeholder: 'Boş: e-posta gönderilmez', hint: 'Virgülle ayrılmış adresler.' }),
+        field('SMTP_HOST', 'SMTP sunucusu', { mono: true, placeholder: 'smtp.ornek.com.tr' }),
+        number('SMTP_PORT', 'SMTP portu', 1, 65535),
+        h('div', { class: 'field' }, h('label', { for: tls.id }, 'Bağlantı güvenliği', marks(byKey.SMTP_TLS)), tls, hintOf('SMTP_TLS')),
+        field('SMTP_FROM', 'Gönderen adresi', { mono: true, placeholder: 'netio@ornek.com.tr' }),
+        field('SMTP_USER', 'SMTP kullanıcı adı', { mono: true, hint: 'Kimlik doğrulama yoksa boş.' }),
+        h('div', { class: 'field' },
+          h('label', { for: smtpPass.id }, 'SMTP şifresi', marks({ source: st.smtp_pass.source, pending: st.smtp_pass.pending })),
+          smtpPass, hintOf('SMTP_PASS', st.smtp_pass.set ? 'Boş bırakılırsa kayıtlı şifre korunur.' : null)),
+        section('Webhook'),
+        field('ALERT_WEBHOOK_URL', 'Webhook adresi', {
+          full: true, mono: true, placeholder: 'https://…',
+          hint: byKey.ALERT_WEBHOOK_URL.value
+            ? 'Kayıtlı adresin yolu gizlidir; değiştirmek için adresin tamamını girin, kaldırmak için boşaltın.'
+            : '"text" alanı olan bir JSON POST gönderilir (Slack, Mattermost, Google Chat…).',
+        }),
+        section('Telegram'),
+        field('ALERT_TELEGRAM_TOKEN', 'Bot token', {
+          mono: true, placeholder: '123456789:AAF…',
+          hint: byKey.ALERT_TELEGRAM_TOKEN.value ? 'Kayıtlı token gizlidir; değiştirmek için yenisini girin.' : '@BotFather\'ın verdiği token.',
+        }),
+        field('ALERT_TELEGRAM_CHAT', 'Sohbet kimliği', { mono: true, placeholder: '-100… veya @kanal' }),
+      ];
+      const target = () => SMTP_TARGET.map((k) => inputs[k].value.trim()).join('\n');
+      const savedTarget = target();
+      const syncPass = () => {
+        smtpPass.placeholder = !st.smtp_pass.set ? '' : target() !== savedTarget ? 'Şifreyi yeniden girin' : 'Kayıtlı şifre korunur';
+      };
+      ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER'].forEach((k) => inputs[k].addEventListener('input', syncPass));
+      tls.addEventListener('change', syncPass);
+      syncPass();
+    }
+
+    const keys = Object.keys(inputs);
+    const panelChanged = st.settings.some((s) => s.source === 'panel') || st.smtp_pass.source === 'panel';
+    const result = h('div', { hidden: true });
+    const saveBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, icon('check'), 'Kaydet');
+    const resetBtn = panelChanged
+      ? h('button', { class: 'btn btn-ghost', type: 'button', title: 'Web arayüzünden yapılan değişiklikleri siler; config.env değerleri geçerli olur', onclick: reset }, icon('history'), 'config.env değerlerine dön')
+      : null;
+    const form = h('form', { class: 'stack', novalidate: true },
+      h('div', { class: 'form-grid' }, fields),
+      group === 'alerts'
+        ? h('p', { class: 'small muted' }, 'Kaydedip servisi yeniden başlattıktan sonra ', h('a', { href: '#/status?tab=system', text: 'Durum › Sistem ve bildirimler' }), ' sekmesinden test bildirimi gönderebilirsiniz.')
+        : null,
+      result,
+      h('div', { class: 'form-actions' }, saveBtn, resetBtn));
+    let dirty = false;
+    form.addEventListener('input', () => { dirty = true; });
+    form.addEventListener('change', () => { dirty = true; });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      saveBtn.disabled = true;
+      result.hidden = true;
+      try {
+        const body = { values: Object.fromEntries(keys.map((k) => [k, inputs[k].value])) };
+        if (smtpPass) body.smtp_pass = smtpPass.value;
+        const next = await send(body);
+        if (!next) return;
+        render(next, group);
+        toast(next.pending ? 'Kaydedildi; servis yeniden başlatılınca geçerli olur' : 'Kaydedildi; değişiklik yok', 'good');
+      } catch (err) {
+        result.replaceChildren(alertBox('error', 'Kaydedilemedi.', err.message));
+        result.hidden = false;
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+    return { el: form, get dirty() { return dirty; } };
+  }
+
+  return { notice, bodies, load };
+}
+
+// pendingNotice tells that saved settings wait for a restart, with the
+// button that restarts the service when the server can.
+function pendingNotice(st, session) {
+  if (!st.pending) return null;
+  return h('div', { class: 'alert alert-warn' },
+    icon('alert'),
+    h('div', { class: 'alert-body' },
+      h('span', { class: 'alert-title', text: 'Yeniden başlatma bekleniyor.' }),
+      'Kaydedilen sunucu ayarları servis yeniden başlatılınca geçerli olur.',
+      st.restart ? null : [' Sunucuda: ', h('code', { text: 'sudo systemctl restart netio-logger' })]),
+    st.restart
+      ? h('div', { class: 'alert-actions' }, h('button', { class: 'btn btn-secondary btn-sm', type: 'button', onclick: () => restartService(session) }, icon('refresh', 'icon-sm'), 'Servisi yeniden başlat'))
+      : null);
 }
 
 // restartService restarts the service, then waits for the new one: the

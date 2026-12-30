@@ -828,6 +828,95 @@ fieldset {
   box-shadow: var(--shadow-1);
 }
 
+/* Tabs (status and settings pages). */
+/* The line under the list is a shadow, not a border: the selected tab's
+   underline covers it without overflowing the scrolling list. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  box-shadow: inset 0 -1px 0 var(--border);
+  scrollbar-width: thin;
+}
+
+.tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 42px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tab .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: 6px 6px 0 0;
+}
+
+.tab-count {
+  min-width: 19px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 19px;
+  text-align: center;
+}
+
+.tab-count.crit {
+  background: var(--crit-soft);
+  color: var(--crit-text);
+}
+
+.tab-panel {
+  padding-top: 18px;
+}
+
+/* Cards side by side that fill the row (hidden cards leave no gap). */
+.grid-auto {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+/* A notice with its actions on the right (pending server settings). */
+.alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+  align-self: center;
+}
+
 /* Option cards (TSA provider). */
 .option-cards {
   display: grid;
@@ -2126,6 +2215,14 @@ fieldset {
   .segmented button[aria-pressed="true"],
   .calendar .day[aria-pressed="true"] {
     outline: 2px solid CanvasText;
+  }
+
+  .tabs {
+    border-bottom: 1px solid CanvasText;
+  }
+
+  .tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
   }
 
   .hour-strip li {

@@ -414,3 +414,78 @@ export function alertBox(kind, title, message) {
 export function badge(kind, text, iconName) {
   return h('span', { class: `badge${kind ? ' badge-' + kind : ''}` }, iconName ? icon(iconName) : null, text);
 }
+
+/**
+ * Tabs: a tab list and one panel per item ({id, label, icon, panel}). The
+ * arrow keys, Home and End move between the tabs. onSelect(id) runs when
+ * the user picks a tab, not on select(). Returns {el, select(id), current,
+ * setCount(id, n, kind, title)}.
+ */
+export function tabs(items, { selected, label, onSelect } = {}) {
+  const uid = 'tabs-' + Math.random().toString(36).slice(2, 8);
+  const ids = items.map((it) => it.id);
+  const parts = new Map();
+  let cur = null;
+  const list = h('div', { class: 'tabs', role: 'tablist', 'aria-label': label });
+  const panels = items.map((it) => {
+    const count = h('span', { class: 'tab-count', hidden: true });
+    const tab = h('button', {
+      class: 'tab', type: 'button', role: 'tab', id: `${uid}-${it.id}`, 'aria-controls': `${uid}-${it.id}-panel`,
+    }, it.icon ? icon(it.icon) : null, h('span', { text: it.label }), count);
+    const panel = h('div', { class: 'tab-panel', role: 'tabpanel', id: `${uid}-${it.id}-panel`, 'aria-labelledby': tab.id }, it.panel);
+    tab.addEventListener('click', () => pick(it.id));
+    list.append(tab);
+    parts.set(it.id, { tab, panel, count });
+    return panel;
+  });
+
+  function select(id) {
+    if (!parts.has(id)) id = ids[0];
+    if (id === cur) return false;
+    cur = id;
+    for (const [key, p] of parts) {
+      const on = key === id;
+      p.tab.setAttribute('aria-selected', String(on));
+      p.tab.tabIndex = on ? 0 : -1;
+      p.panel.hidden = !on;
+    }
+    requestAnimationFrame(reveal);
+    return true;
+  }
+  // On narrow screens the list scrolls: keep the selected tab in view. A
+  // list that is not shown yet is revealed once it gets a size.
+  function reveal() {
+    const l = list.getBoundingClientRect();
+    const t = parts.get(cur).tab.getBoundingClientRect();
+    if (t.left < l.left) list.scrollLeft -= l.left - t.left + 16;
+    else if (t.right > l.right) list.scrollLeft += t.right - l.right + 16;
+  }
+  new ResizeObserver(reveal).observe(list);
+  function pick(id) {
+    if (select(id)) onSelect?.(id);
+  }
+  list.addEventListener('keydown', (e) => {
+    const i = ids.indexOf(cur);
+    const next = { ArrowRight: ids[(i + 1) % ids.length], ArrowLeft: ids[(i - 1 + ids.length) % ids.length], Home: ids[0], End: ids[ids.length - 1] }[e.key];
+    if (!next) return;
+    e.preventDefault();
+    pick(next);
+    parts.get(next).tab.focus();
+  });
+  select(selected);
+
+  return {
+    el: h('div', { class: 'tabs-wrap' }, list, panels),
+    select,
+    get current() { return cur; },
+    /** Shows n (hidden when 0) on a tab; kind is 'warn' or 'crit'. */
+    setCount(id, n, kind = 'warn', title = '') {
+      const p = parts.get(id);
+      if (!p) return;
+      p.count.hidden = !n;
+      p.count.textContent = n ? String(n) : '';
+      p.count.className = `tab-count${kind === 'crit' ? ' crit' : ''}`;
+      p.count.title = title;
+    },
+  };
+}

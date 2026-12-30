@@ -514,7 +514,7 @@ Zamane kredi ile çalışır: her saatlik dosya bir zaman damgası, yani bir kre
 
 ### Kredi takibi
 
-Zamane kredisi önceden satın alınır ve bittiğinde dosyalar imzasız bekler. netio.logger bu yüzden Zamane ile alınan her damgayı gün gün sayar (`tsa_usage.json`). Durum sayfasındaki **Zamane kredisi** kartından bir yönetici:
+Zamane kredisi önceden satın alınır ve bittiğinde dosyalar imzasız bekler. netio.logger bu yüzden Zamane ile alınan her damgayı gün gün sayar (`tsa_usage.json`). Durum sayfasının **İmzalama ve arşiv** sekmesindeki **Zamane kredisi** kartından bir yönetici:
 
 - **Kredi ekle:** satın alınan paketin miktarını girer; bakiyeye eklenir.
 - **Bakiye gir:** Kamu SM'nin gösterdiği güncel bakiyeyi girer; sayaç bu değerle düzeltilir.
@@ -681,46 +681,58 @@ Her saat için kayıt sayısı, boyut, zaman damgası türü ve hash zincirinin 
 
 ![Sistem durumu: uyarılar, akış hızı grafiği, exporter listesi, zaman damgası, depolama ve denetim kaydı](docs/images/web-durum.png)
 
-Durum sayfası 10 saniyede bir yenilenir ve şunları gösterir:
+Durum sayfası 10 saniyede bir yenilenir ve sekmelere ayrılmıştır. Seçili sekme adreste (`#/status?tab=…`) tutulur; sayfa yenilendiğinde veya bağlantı paylaşıldığında aynı sekme açılır. Bir sekmeye ait uyarı varsa sekme adının yanında sayısı görünür (hata varsa kırmızı).
 
-- **Uyarılar:** zaman damgası veya arşiv hataları, biriken imzasız dosyalar, azalan veya biten Zamane kredisi, disk doluluğu, sertifika süresi, izin listesinde olmayan exporter'lar, çözülemeyen paketler, susan exporter'lar, gelmeyen akışlar, arka plan doğrulamasında bozuk çıkan arşivler, başarısız veya geciken yedekleme, gönderilemeyen bildirimler, susan DHCP sunucuları, kapalı HTTPS ve kısa saklama süresi. Uyarı sayısı menüdeki **Durum** bağlantısında da görünür.
-- **Özet:** akış ve paket hızı, veri gönderen exporter sayısı, imza bekleyen dosyalar, boş disk alanı ve çalışma süresi.
-- **Akış hızı:** son 60 dakikanın dakikalık ortalaması; değerler tablo olarak da açılabilir.
+- **Genel bakış:**
+  - **Uyarılar:** zaman damgası veya arşiv hataları, biriken imzasız dosyalar, azalan veya biten Zamane kredisi, disk doluluğu, sertifika süresi, izin listesinde olmayan exporter'lar, çözülemeyen paketler, susan exporter'lar, gelmeyen akışlar, arka plan doğrulamasında bozuk çıkan arşivler, başarısız veya geciken yedekleme, gönderilemeyen bildirimler, susan DHCP sunucuları, kapalı HTTPS ve kısa saklama süresi. Uyarı sayısı menüdeki **Durum** bağlantısında da görünür.
+  - **Özet:** akış ve paket hızı, veri gönderen exporter sayısı, imza bekleyen dosyalar, boş disk alanı ve çalışma süresi.
+  - **Akış hızı:** son 60 dakikanın dakikalık ortalaması; değerler tablo olarak da açılabilir.
 - **Exporter'lar:** adres, izin durumu, NetFlow sürümü, son paket zamanı, paket, akış ve hata sayıları, son çözme hatası.
-- **Zaman damgası ve arşiv, depolama ve sistem:** son damga ve arşiv, bekleyen dosyalar, disk durumu, arşiv boyutu ve aralığı, saklama süresi, sürüm ve çalışma ortamı.
-- **Zamane kredisi:** bugün ve günlük ortalama harcanan damga, kalan kredi, tahmini bitiş tarihi ve son kredi girişleri; bkz. [Kredi takibi](#kredi-takibi).
-- **Bildirimler:** ayarlı kanallar, son gönderim sonucu ve süren uyarılar; yöneticiler test bildirimi gönderebilir.
-- **Doğrulama ve yedekleme:** son doğrulama turu, doğrulanan ve bozuk arşiv sayısı; son yedekleme, hedefi ve hatası. Yöneticiler yedeklemeyi beklemeden başlatabilir.
-- **Denetim kaydı:** son 50 olay (yöneticiler için).
+- **İmzalama ve arşiv:** son damga ve arşiv, bekleyen dosyalar, disk durumu, arşiv boyutu ve aralığı, saklama süresi. Zamane kullanılıyorsa **Zamane kredisi** kartı: bugün ve günlük ortalama harcanan damga, kalan kredi, tahmini bitiş tarihi ve son kredi girişleri; bkz. [Kredi takibi](#kredi-takibi).
+- **Doğrulama ve yedek:** son doğrulama turu, doğrulanan ve bozuk arşiv sayısı; son yedekleme, hedefi ve hatası. Yöneticiler yedeklemeyi beklemeden başlatabilir.
+- **Sistem ve bildirimler:** sürüm ve çalışma ortamı; ayarlı bildirim kanalları, son gönderim sonucu ve süren uyarılar. Yöneticiler test bildirimi gönderebilir.
+- **Son olaylar:** denetim kaydındaki son 50 olay (yalnızca yöneticiler; sekme açıldığında yüklenir).
 
 <img src="docs/images/web-durum-koyu.png" alt="Sistem durumu, koyu tema" width="720">
 
 ### Ayarlar
 
-Zaman damgası sağlayıcısı (FreeTSA veya TÜBİTAK Zamane) ve Zamane hesap bilgileri buradan değiştirilir (yalnızca yöneticiler). Kayıtlı şifre gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Sunucu adresi, port veya kullanıcı adı değiştirildiğinde şifrenin yeniden girilmesi gerekir; kayıtlı şifre yeni bir sunucuya taşınmaz. Zamane istemcisinin JAR yolu burada yalnızca gösterilir: bu dosya Java ile çalıştırıldığından yolu, web oturumu ele geçirilse bile değiştirilemesin diye yalnızca sunucuda (`netio-logger-setup reconfigure` veya `tsa-config -jar`) ayarlanır. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur. Sayfada ayrıca tema seçimi (sistem, açık, koyu), oturum ve rol bilgisi, şifre değiştirme (arayüzde eklenen kullanıcılar için), servisin kullandığı yapılandırmanın salt okunur özeti ve yöneticiler için [Sunucu ayarları](#sunucu-ayarları) kartı bulunur. Bu kartta olmayan ayarlar `netio-logger-setup reconfigure` ile değiştirilir.
+Ayarlar sayfası da sekmelere ayrılmıştır; seçili sekme adreste (`#/settings?tab=…`) tutulur:
+
+| Sekme | İçerik |
+| :--- | :--- |
+| **Genel** | Tema seçimi (sistem, açık, koyu), oturum ve rol bilgisi, şifre değiştirme (arayüzde eklenen kullanıcılar için), sürüm ve lisans |
+| **Zaman damgası** | Sağlayıcı ve Zamane hesap bilgileri (yöneticiler) |
+| **Toplama ve saklama** | İzin verilen cihazlar, IPv6, saklama süresi, doğrulama ve yedekleme aralıkları, DHCP sunucuları (yöneticiler); bkz. [Sunucu ayarları](#sunucu-ayarları) |
+| **Bildirimler** | Uyarı süreleri, e-posta, webhook ve Telegram (yöneticiler); bkz. [Sunucu ayarları](#sunucu-ayarları) |
+| **Yapılandırma** | Servisin kullandığı yapılandırmanın salt okunur özeti |
+
+Zaman damgası sağlayıcısı (FreeTSA veya TÜBİTAK Zamane) ve Zamane hesap bilgileri **Zaman damgası** sekmesinden değiştirilir (yalnızca yöneticiler). Kayıtlı şifre gösterilmez; şifre alanı boş bırakılırsa mevcut şifre korunur. Sunucu adresi, port veya kullanıcı adı değiştirildiğinde şifrenin yeniden girilmesi gerekir; kayıtlı şifre yeni bir sunucuya taşınmaz. Zamane istemcisinin JAR yolu burada yalnızca gösterilir: bu dosya Java ile çalıştırıldığından yolu, web oturumu ele geçirilse bile değiştirilemesin diye yalnızca sunucuda (`netio-logger-setup reconfigure` veya `tsa-config -jar`) ayarlanır. Değişiklik bir sonraki saatlik dosyadan itibaren geçerli olur. Sekmelerde olmayan ayarlar `netio-logger-setup reconfigure` ile değiştirilir.
 
 <img src="docs/images/web-ayarlar.png" alt="Ayarlar: zaman damgası sağlayıcısı TÜBİTAK Zamane seçili" width="720">
 
 ### Sunucu ayarları
 
-Yöneticiler, **Ayarlar** sayfasındaki **Sunucu ayarları** kartından `config.env` dosyasındaki şu ayarları değiştirebilir:
+Yöneticiler, **Ayarlar** sayfasının **Toplama ve saklama** ve **Bildirimler** sekmelerinden `config.env` dosyasındaki şu ayarları değiştirebilir. Her sekmenin kendi **Kaydet** düğmesi vardır ve yalnızca kendi ayarlarını kaydeder; diğer sekmede kaydedilmemiş değişiklikler korunur.
 
-| Grup | Ayarlar |
-| :--- | :--- |
-| Akış toplama | `ALLOWED_EXPORTERS`, `LOG_IPV6`, `WORKER_COUNT` |
-| Saklama | `RETENTION_DAYS` |
-| Bildirimler | `EXPORTER_SILENCE_MINUTES`, `ALERT_REPEAT_HOURS`, `ALERT_EMAIL_TO`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_FROM`, `SMTP_USER`, SMTP şifresi, `ALERT_WEBHOOK_URL`, `ALERT_TELEGRAM_TOKEN`, `ALERT_TELEGRAM_CHAT` |
-| Doğrulama ve yedekleme | `VERIFY_INTERVAL_HOURS`, `VERIFY_FULL_DAYS`, `BACKUP_INTERVAL_MINUTES` (yedek hedefi tanımlıysa) |
-| DHCP | `SYSLOG_ALLOWED` (syslog alıcısı açıksa) |
+| Sekme | Grup | Ayarlar |
+| :--- | :--- | :--- |
+| Toplama ve saklama | Akış toplama | `ALLOWED_EXPORTERS`, `LOG_IPV6`, `WORKER_COUNT` |
+| Toplama ve saklama | Saklama | `RETENTION_DAYS` |
+| Toplama ve saklama | Doğrulama ve yedekleme | `VERIFY_INTERVAL_HOURS`, `VERIFY_FULL_DAYS`, `BACKUP_INTERVAL_MINUTES` (yedek hedefi tanımlıysa) |
+| Toplama ve saklama | DHCP | `SYSLOG_ALLOWED` (syslog alıcısı açıksa) |
+| Bildirimler | Uyarılar | `EXPORTER_SILENCE_MINUTES`, `ALERT_REPEAT_HOURS` |
+| Bildirimler | E-posta | `ALERT_EMAIL_TO`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_FROM`, `SMTP_USER`, SMTP şifresi |
+| Bildirimler | Webhook ve Telegram | `ALERT_WEBHOOK_URL`, `ALERT_TELEGRAM_TOKEN`, `ALERT_TELEGRAM_CHAT` |
 
 Nasıl çalışır:
 
 - Servis `/etc` altındaki dosyaya yazamadığı için değişiklikler çalışma dizinindeki `panel_settings.env` dosyasına, SMTP şifresi `panel_smtp_pass` dosyasına yazılır. Bu dosyaları yalnızca servis kullanıcısı okuyabilir. Buradaki değerler `config.env` dosyasındakilerin yerine geçer.
-- Değişiklikler **servis yeniden başlatılınca** geçerli olur. Kart, bekleyen değişiklikleri işaretler ve systemd altında çalışan kurulumlarda **Servisi yeniden başlat** düğmesini gösterir. Servis kapanır ve systemd onu kaydedilen ayarlarla yeniden başlatır. Bu sırada birkaç saniye boyunca gelen akışlar kaydedilemez. Oturumlar bellekte tutulduğu için sonrasında yeniden giriş yapmanız gerekir.
+- Değişiklikler **servis yeniden başlatılınca** geçerli olur. Bekleyen değişiklikler alanlarında işaretlenir ve sekmelerin üstünde bir uyarı çıkar; systemd altında çalışan kurulumlarda uyarıda **Servisi yeniden başlat** düğmesi bulunur. Servis kapanır ve systemd onu kaydedilen ayarlarla yeniden başlatır. Bu sırada birkaç saniye boyunca gelen akışlar kaydedilemez. Oturumlar bellekte tutulduğu için sonrasında yeniden giriş yapmanız gerekir.
 - Değerler kurulum scriptinin kurallarıyla denetlenir. Kaydedilmeden önce yapılandırmanın tamamı doğrulanır.
 - **Saklama süresini kısaltmak** veya süresizden süreliye geçmek ayrıca onay ister: servis yeniden başladığında yeni süreden eski imzalı arşivler kalıcı olarak silinir.
 - **Gizli değerler gösterilmez.** Telegram token'ı maskelenir. Webhook adresinin yalnızca sunucu kısmı görünür. Bunları değiştirmek için yeni değerin tamamını girin; alan olduğu gibi bırakılırsa kayıtlı değer korunur. Kayıtlı SMTP şifresi yalnızca girildiği SMTP sunucusu, portu, bağlantı güvenliği ve kullanıcı adıyla kullanılır. Bunlardan biri değişirse şifrenin yeniden girilmesi gerekir, böylece şifre başka bir sunucuya gönderilemez.
-- **config.env değerlerine dön** düğmesi paneldeki bütün değişiklikleri siler.
+- **config.env değerlerine dön** düğmesi paneldeki bütün değişiklikleri (iki sekmedekiler ve SMTP şifresi) siler.
 - Her değişiklik, eski ve yeni değerleriyle denetim kaydına yazılır. Gizli değerler için yalnızca "değişti" yazılır.
 - `sudo netio-logger-setup reconfigure` paneldeki değerleri varsayılan olarak sunar, onaylanınca `config.env` dosyasına taşır ve panel dosyalarını siler. `sudo netio-logger-setup status` paneldeki değişiklikleri listeler.
 - **Güvenlik duvarı:** kurulum scripti güvenlik duvarını yönetiyorsa, NetFlow ve syslog portları yalnızca kurulumda girilen `ALLOWED_EXPORTERS` ve `SYSLOG_ALLOWED` adreslerine açılır. Panelden yeni bir cihaz eklediğinizde güvenlik duvarı kuralları değişmez. Yeni adreslerin kuralı için sunucuda `sudo netio-logger-setup reconfigure` çalıştırın.
@@ -791,7 +803,7 @@ Durum sayfasındaki hata ve uyarılar dakikada bir kontrol edilir (bilgi düzeyi
 | Webhook | `ALERT_WEBHOOK_URL` | JSON POST; `text` alanı Slack, Mattermost, Rocket.Chat ve Google Chat ile uyumludur |
 | Telegram | `ALERT_TELEGRAM_TOKEN`, `ALERT_TELEGRAM_CHAT` | @BotFather ile bir bot açın, gruba ekleyin; sohbet kimliğini `https://api.telegram.org/bot<TOKEN>/getUpdates` yanıtında bulabilirsiniz |
 
-Ayarlardan sonra Durum sayfasındaki **Test gönder** düğmesiyle (yöneticiler) her kanalı deneyin. Bildirimler sistem kimliğini (`SYSTEM_ID`) taşır; birden çok sunucunuz varsa ayırt etmek için farklı kimlikler kullanın.
+Ayarlardan sonra Durum sayfasının **Sistem ve bildirimler** sekmesindeki **Test bildirimi gönder** düğmesiyle (yöneticiler) her kanalı deneyin. Bildirimler sistem kimliğini (`SYSTEM_ID`) taşır; birden çok sunucunuz varsa ayırt etmek için farklı kimlikler kullanın.
 
 **Susan cihazlar:** Daha önce akış gönderen bir exporter `EXPORTER_SILENCE_MINUTES` dakika (varsayılan 15) boyunca paket göndermezse uyarı verilir; DHCP sunucuları için de aynı süre (en az 1 saat) uygulanır. Trafiği gece çok azalan cihazlarda süreyi artırın.
 

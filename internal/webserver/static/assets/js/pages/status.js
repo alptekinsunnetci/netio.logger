@@ -1,19 +1,30 @@
 /* Copyright 2026 Alptekin Sünnetci · SPDX-License-Identifier: Apache-2.0 */
-// System status: warnings, headline figures, the flow rate of the last hour,
-// exporters, signing and archiving, storage, the runtime, the Zamane credit,
-// notifications, background verification and backups, and the audit log.
-// Refreshes every 10 seconds while the page is visible.
+// System status, in tabs: the overview (warnings, headline figures, the flow
+// rate of the last hour), the exporters, signing and archiving (with the
+// Zamane credit and storage), verification and backups, the system and its
+// notifications, and the latest audit events. Each tab shows how many of the
+// warnings concern it. Refreshes every 10 seconds while the page is visible.
 
 import { api } from '../api.js';
 import { timeChart } from '../chart.js';
 import {
   h, icon, alertBox, emptyState, badge, spinner, toast, openDialog,
   fmtInt, fmtDec, fmtRate, fmtBytes, fmtDuration, fmtServerTime, fmtAgo, fmtPercent, fmtWall, toWall,
-  parseGoDuration, secondsSince, fmtLongDate,
+  parseGoDuration, secondsSince, fmtLongDate, tabs,
 } from '../util.js';
 
 const REFRESH_MS = 10000;
 const ACTIVE_SEC = 300; // an exporter is active if it sent a packet in the last 5 minutes
+
+// The tab a warning (by its key, see status.go) belongs to; the others are
+// only on the overview.
+function tabOfWarning(key) {
+  if (/^(decode:|silent:)/.test(key) || ['rejected', 'no_exporters', 'no_flows', 'queue_full'].includes(key)) return 'exporters';
+  if (['tsa', 'tsa_credit', 'archive', 'pending', 'disk', 'retention', 'credit', 'credit_save', 'dhcp_pending'].includes(key)) return 'signing';
+  if (['verify', 'verify_run', 'backup', 'backup_stale'].includes(key)) return 'safety';
+  if (key === 'cert' || key.startsWith('notify:')) return 'system';
+  return null;
+}
 
 export const ACTIONS = {
   login: ['Giriş', null],
@@ -83,32 +94,49 @@ export function mount(root, params, ctx) {
   const signing = h('div', { class: 'card-body' });
   const storage = h('div', { class: 'card-body' });
   const system = h('div', { class: 'card-body' });
-  const audit = h('div');
+  const audit = h('div', {}, h('div', { class: 'card-body' }, h('div', { class: 'page-loading' }, spinner(), 'Yükleniyor…')));
   const card = (iconName, title, sub, body) => h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('div', {}, h('h2', { class: 'card-title' }, icon(iconName), title), sub)), body);
+  const sub = (text) => h('div', { class: 'card-sub', text });
   const creditBody = h('div', { class: 'card-body' });
   const notifyBody = h('div', { class: 'card-body' });
-  const safetyBody = h('div', { class: 'card-body' });
-  const creditCard = card('coins', 'Zamane kredisi', h('div', { class: 'card-sub', text: 'Her saatlik dosya bir zaman damgası harcar. Kalan kredi, girilen bakiyeden sayılan damgalar düşülerek tahmin edilir.' }), creditBody);
+  const verifyBody = h('div', { class: 'card-body' });
+  const backupBody = h('div', { class: 'card-body' });
+  const creditCard = card('coins', 'Zamane kredisi', sub('Her saatlik dosya bir zaman damgası harcar. Kalan kredi, girilen bakiyeden sayılan damgalar düşülerek tahmin edilir.'), creditBody);
   const admin = ctx.session?.role === 'admin';
 
+  const items = [
+    { id: 'overview', label: 'Genel bakış', icon: 'activity', panel: h('div', { class: 'stack' }, warnings, kpis, chartCard) },
+    { id: 'exporters', label: 'Exporter’lar', icon: 'router', panel: card('router', 'Exporter’lar', exportersSub, exporters) },
+    {
+      id: 'signing', label: 'İmzalama ve arşiv', icon: 'stamp', panel: h('div', { class: 'grid-auto' },
+        card('stamp', 'Zaman damgası ve arşiv', null, signing), creditCard, card('disk', 'Depolama', null, storage)),
+    },
+    {
+      id: 'safety', label: 'Doğrulama ve yedek', icon: 'shield', panel: h('div', { class: 'grid-auto' },
+        card('shield', 'Periyodik doğrulama', sub('Arşivlerin hash zinciri ve zaman damgası arka planda düzenli olarak yeniden doğrulanır.'), verifyBody),
+        card('cloud', 'Yedekleme', sub('İmzalı arşivler ve denetim kaydı başka bir diske veya sunucuya kopyalanır.'), backupBody)),
+    },
+    {
+      id: 'system', label: 'Sistem ve bildirimler', icon: 'server', panel: h('div', { class: 'grid-auto' },
+        card('server', 'Sistem', null, system), card('bell', 'Bildirimler', null, notifyBody)),
+    },
+    admin ? {
+      id: 'audit', label: 'Son olaylar', icon: 'history',
+      panel: card('history', 'Son olaylar', h('div', { class: 'card-sub' }, 'Denetim kaydındaki son 50 olay. Arama ve dışa aktarma için ', h('a', { href: '#/audit', text: 'Denetim kaydı' }), ' sayfasına gidin.'), audit),
+    } : null,
+  ].filter(Boolean);
+  const tabBar = tabs(items, {
+    selected: params.get('tab'),
+    label: 'Durum bölümleri',
+    onSelect(id) {
+      ctx.setParams(new URLSearchParams(id === 'overview' ? '' : { tab: id }), { replace: true });
+      if (id === 'audit') refresh(false); // the audit events are only fetched for their tab
+    },
+  });
+
   const loading = h('div', { class: 'page-loading', role: 'status' }, spinner(), 'Durum alınıyor…');
-  const content = h('div', { class: 'stack', hidden: true },
-    warnings,
-    kpis,
-    chartCard,
-    card('router', 'Exporter’lar', exportersSub, exporters),
-    h('div', { class: 'grid-3' },
-      card('stamp', 'Zaman damgası ve arşiv', null, signing),
-      card('disk', 'Depolama', null, storage),
-      card('server', 'Sistem', null, system)),
-    h('div', { class: 'grid-3' },
-      creditCard,
-      card('bell', 'Bildirimler', null, notifyBody),
-      card('shield', 'Doğrulama ve yedekleme', null, safetyBody)),
-    ctx.session?.role === 'admin'
-      ? card('history', 'Denetim kaydı', h('div', { class: 'card-sub' }, 'Son 50 olay. Tamamı kalıcı ve zincirli ', h('a', { href: '#/audit', text: 'denetim kaydında' }), '.'), audit)
-      : null);
+  const content = h('div', { hidden: true }, tabBar.el);
 
   const wrap = h('div', { class: 'rel' }, progress, loading, content);
   root.append(
@@ -131,10 +159,10 @@ export function mount(root, params, ctx) {
     try {
       const [st, au] = await Promise.all([
         api('/api/status', { background }),
-        ctx.session?.role === 'admin' ? api('/api/audit?limit=50', { background }) : { events: [] },
+        admin && tabBar.current === 'audit' ? api('/api/audit?limit=50', { background }) : null,
       ]);
       if (req !== state.req) return;
-      render(st, au.events || []);
+      render(st, au?.events);
       ctx.setWarnings(st.warnings || []);
       updated.textContent = `Güncellendi: ${fmtWall(toWall(st.time), { date: false })}`;
     } catch (err) {
@@ -184,6 +212,7 @@ export function mount(root, params, ctx) {
     const sto = st.storage;
 
     renderWarnings(st.warnings || []);
+    renderTabCounts(st.warnings || []);
     renderKpis(st, coll, sto);
     renderChart(coll, st.time);
     renderExporters(coll, st.config);
@@ -192,8 +221,25 @@ export function mount(root, params, ctx) {
     renderSystem(st);
     renderCredit(st);
     renderNotify(st);
-    renderSafety(st);
-    renderAudit(events);
+    renderVerify(st);
+    renderBackup(st);
+    if (events) renderAudit(events);
+  }
+
+  function renderTabCounts(list) {
+    const counts = {};
+    for (const w of list) {
+      const tab = tabOfWarning(w.key);
+      if (!tab || (w.level !== 'error' && w.level !== 'warn')) continue;
+      const c = counts[tab] ||= { n: 0, errors: 0 };
+      c.n++;
+      if (w.level === 'error') c.errors++;
+    }
+    for (const it of items) {
+      const c = counts[it.id];
+      tabBar.setCount(it.id, c?.n || 0, c?.errors ? 'crit' : 'warn',
+        c ? `${c.errors ? `${c.errors} hata` : ''}${c.errors && c.n > c.errors ? ', ' : ''}${c.n > c.errors ? `${c.n - c.errors} uyarı` : ''}` : '');
+    }
   }
 
   function renderWarnings(list) {
@@ -491,8 +537,9 @@ export function mount(root, params, ctx) {
     if (!n || !n.enabled) {
       notifyBody.replaceChildren(h('div', { class: 'stack' },
         h('p', { class: 'muted', text: 'Bildirim kanalı yapılandırılmamış. Sorunlar yalnızca bu sayfada görünür.' }),
-        h('p', { class: 'small muted' }, 'E-posta (ALERT_EMAIL_TO ve SMTP_*), webhook (ALERT_WEBHOOK_URL) veya Telegram (ALERT_TELEGRAM_TOKEN ve ALERT_TELEGRAM_CHAT) için sunucuda ',
-          h('code', { text: 'netio-logger-setup reconfigure' }), ' çalıştırın.')));
+        admin
+          ? h('p', { class: 'small muted' }, 'E-posta, webhook veya Telegram kanalını ', h('a', { href: '#/settings?tab=alerts', text: 'Ayarlar › Bildirimler' }), ' sekmesinden ekleyebilirsiniz.')
+          : h('p', { class: 'small muted', text: 'Bir yönetici Ayarlar › Bildirimler sekmesinden e-posta, webhook veya Telegram kanalı ekleyebilir.' })));
       return;
     }
     const target = { 'e-posta': a.email ? `${a.email} · ${a.smtp}` : a.smtp, webhook: a.webhook, Telegram: 'bot' };
@@ -526,56 +573,57 @@ export function mount(root, params, ctx) {
     notifyBody.replaceChildren(h('div', { class: 'stack' }, items));
   }
 
-  function renderSafety(st) {
+  function renderVerify(st) {
     const v = st.verify;
-    const b = st.backup;
-    const items = [];
-    items.push(h('div', { class: 'kv-section', text: 'Periyodik doğrulama' }));
     if (!v) {
-      items.push(h('p', { class: 'small muted', text: 'Kapalı (VERIFY_INTERVAL_HOURS=0). Arşivler yalnızca elle doğrulanır.' }));
-    } else {
-      items.push(kv([
-        ['Durum', v.running ? badge('info', 'Çalışıyor', 'refresh') : v.failed_count ? badge('crit', `${fmtInt(v.failed_count)} arşiv bozuk`, 'alert') : badge('good', 'Sorun yok', 'check')],
-        ['Doğrulanan', `${fmtInt(v.verified)} / ${fmtInt(v.archives)} arşiv`],
-        ['Son çalışma', v.last_run ? h('span', {}, when(v.last_run), h('span', { class: 'faint', text: ` · ${fmtInt(v.last_checked)} arşiv` })) : when(null)],
-        ['Sonraki', v.next_run && !v.running ? when(v.next_run) : '—'],
-        ['Yeniden doğrulama', v.recheck_days ? `her arşiv ${fmtInt(v.recheck_days)} günde bir` : 'yalnızca yeni arşivler'],
-      ]));
-      if (v.failed?.length) {
-        items.push(h('ul', { class: 'plain-list small' }, v.failed.map((f) =>
-          h('li', {}, h('span', { class: 'mono', text: f.archive }), h('div', { class: 'faint', text: f.error })))));
-      }
-      if (v.last_error) items.push(alertBox('warn', 'Son çalışma tamamlanamadı:', v.last_error));
+      verifyBody.replaceChildren(h('p', { class: 'small muted', text: 'Kapalı (VERIFY_INTERVAL_HOURS=0). Arşivler yalnızca elle doğrulanır.' }));
+      return;
     }
-    items.push(h('div', { class: 'kv-section', text: 'Yedekleme' }));
+    const items = [kv([
+      ['Durum', v.running ? badge('info', 'Çalışıyor', 'refresh') : v.failed_count ? badge('crit', `${fmtInt(v.failed_count)} arşiv bozuk`, 'alert') : badge('good', 'Sorun yok', 'check')],
+      ['Doğrulanan', `${fmtInt(v.verified)} / ${fmtInt(v.archives)} arşiv`],
+      ['Son çalışma', v.last_run ? h('span', {}, when(v.last_run), h('span', { class: 'faint', text: ` · ${fmtInt(v.last_checked)} arşiv` })) : when(null)],
+      ['Sonraki', v.next_run && !v.running ? when(v.next_run) : '—'],
+      ['Yeniden doğrulama', v.recheck_days ? `her arşiv ${fmtInt(v.recheck_days)} günde bir` : 'yalnızca yeni arşivler'],
+    ])];
+    if (v.failed?.length) {
+      items.push(h('ul', { class: 'plain-list small' }, v.failed.map((f) =>
+        h('li', {}, h('span', { class: 'mono', text: f.archive }), h('div', { class: 'faint', text: f.error })))));
+    }
+    if (v.last_error) items.push(alertBox('warn', 'Son çalışma tamamlanamadı:', v.last_error));
+    verifyBody.replaceChildren(h('div', { class: 'stack' }, items));
+  }
+
+  function renderBackup(st) {
+    const b = st.backup;
     if (!b) {
-      items.push(h('p', { class: 'small muted', text: 'Kapalı. BACKUP_TARGET ile arşivler ve denetim kaydı başka bir diske veya rsync/SSH ile başka bir sunucuya kopyalanır.' }));
-    } else {
-      items.push(kv([
-        ['Hedef', h('span', { class: 'mono', text: b.target })],
-        ['Durum', b.running ? badge('info', 'Kopyalanıyor', 'refresh') : b.last_error ? badge('crit', 'Hata', 'alert') : b.last_success ? badge('good', 'Güncel', 'check') : badge(null, 'Henüz çalışmadı')],
-        ['Son başarılı', when(b.last_success)],
-        ['Son çalışma', b.last_run ? h('span', {}, when(b.last_run), h('span', { class: 'faint', text: b.copied >= 0 ? ` · ${fmtInt(b.copied)} dosya${b.bytes ? `, ${fmtBytes(b.bytes)}` : ''}` : '' })) : when(null)],
-        ['Sonraki', b.next_run && !b.running ? when(b.next_run) : '—'],
-      ]));
-      if (b.last_error) items.push(alertBox('error', 'Son hata:', b.last_error));
-      if (admin) {
-        const btn = h('button', { class: 'btn btn-secondary btn-sm', type: 'button', disabled: b.running }, icon('cloud', 'icon-sm'), 'Şimdi yedekle');
-        btn.addEventListener('click', async () => {
-          btn.disabled = true;
-          try {
-            await api('/api/backup/run', { method: 'POST', body: {} });
-            toast('Yedekleme başlatıldı', 'good');
-          } catch (e) {
-            toast(e.message, 'error');
-          } finally {
-            setTimeout(() => refresh(true), 1500);
-          }
-        });
-        items.push(h('div', { class: 'form-actions' }, btn));
-      }
+      backupBody.replaceChildren(h('p', { class: 'small muted', text: 'Kapalı. Yedek hedefi (BACKUP_TARGET: yerel bir disk veya rsync/SSH ile başka bir sunucu) sunucuda netio-logger-setup reconfigure ile ayarlanır.' }));
+      return;
     }
-    safetyBody.replaceChildren(h('div', { class: 'stack' }, items));
+    const items = [kv([
+      ['Hedef', h('span', { class: 'mono', text: b.target })],
+      ['Durum', b.running ? badge('info', 'Kopyalanıyor', 'refresh') : b.last_error ? badge('crit', 'Hata', 'alert') : b.last_success ? badge('good', 'Güncel', 'check') : badge(null, 'Henüz çalışmadı')],
+      ['Son başarılı', when(b.last_success)],
+      ['Son çalışma', b.last_run ? h('span', {}, when(b.last_run), h('span', { class: 'faint', text: b.copied >= 0 ? ` · ${fmtInt(b.copied)} dosya${b.bytes ? `, ${fmtBytes(b.bytes)}` : ''}` : '' })) : when(null)],
+      ['Sonraki', b.next_run && !b.running ? when(b.next_run) : '—'],
+    ])];
+    if (b.last_error) items.push(alertBox('error', 'Son hata:', b.last_error));
+    if (admin) {
+      const btn = h('button', { class: 'btn btn-secondary btn-sm', type: 'button', disabled: b.running }, icon('cloud', 'icon-sm'), 'Şimdi yedekle');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await api('/api/backup/run', { method: 'POST', body: {} });
+          toast('Yedekleme başlatıldı', 'good');
+        } catch (e) {
+          toast(e.message, 'error');
+        } finally {
+          setTimeout(() => refresh(true), 1500);
+        }
+      });
+      items.push(h('div', { class: 'form-actions' }, btn));
+    }
+    backupBody.replaceChildren(h('div', { class: 'stack' }, items));
   }
 
   function renderAudit(events) {
@@ -603,6 +651,9 @@ export function mount(root, params, ctx) {
 
   refresh(false);
   return {
+    update(p) {
+      if (tabBar.select(p.get('tab')) && tabBar.current === 'audit') refresh(false);
+    },
     unmount() {
       state.req++;
       clearTimeout(state.timer);
