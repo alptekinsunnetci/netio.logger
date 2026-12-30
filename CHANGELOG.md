@@ -2,6 +2,47 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.1.2] - 2026-12-30
+
+Zaman damgası alınamadığında davranış düzeltildi: Zamane kredisi bittiğinde veya sağlayıcı erişilemez olduğunda bekleyen dosyalar için artık art arda istek gönderilmiyor ve hata nedeni açıkça gösteriliyor. Zamane kullanıyorsanız güncellemeniz önerilir.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür.
+
+Durum sayfasında `Zamane zaman damgası kredisi tükendi` uyarısını görürseniz Kamu SM hesabınıza kredi yükleyin. Her saatlik dosya bir kredi harcar; bekleyen dosya sayısı ve en eskisi aynı sayfadaki "İmza bekleyen" satırında görünür. Kredi yüklendikten sonra en geç 15 dakika içinde, en eski dosyadan başlayarak imzalama kendiliğinden başlar; başka bir işlem gerekmez. Lisanslı eski sürümden geçtiyseniz, eski sürümün zaman damgası alamayıp log dizininde bıraktığı dosyalar da bu sayıya dahildir.
+
+### Düzeltmeler
+
+- Bir dosya için zaman damgası alınamadığında, imza bekleyen diğer dosyalar o turda sağlayıcıya gönderilmez; bir sonraki taramada (15 dakika sonra) yeniden denenir. Önceden Zamane kredisi bittiğinde veya sağlayıcı erişilemez olduğunda birikmiş her dosya için üçer istek gönderiliyor, bir tarama saatlerce, büyük birikimlerde günlerce sürüyor ve günlük Java hata çıktılarıyla doluyordu. Zaten damgalanmış dosyalar bu sırada arşivlenmeye devam eder.
+- Zamane bir isteği reddettiğinde (ör. `12345 musterisinin kredisi yetersiz!`) hata metni Java yığın çıktısının tamamı yerine yalnızca sunucunun verdiği gerekçeyi içerir. Kredi bittiğinde durum sayfası ne yapılması gerektiğini ayrıca belirtir.
+
+### Bağımlılıklar
+
+- prometheus/client_golang 1.25.0.
+- GitHub Actions: actions/checkout ve actions/setup-go v7, github/codeql-action v4.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
+
 ## [1.1.1] - 2026-12-24
 
 Güvenlik düzeltmeleri: CodeQL kod taramasının bulguları giderildi. 1.1.0 kullanıyorsanız güncellemeniz önerilir.
