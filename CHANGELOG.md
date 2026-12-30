@@ -28,7 +28,7 @@ Durum sayfasında eski tarihli arşivler için `… arşiv doğrulamadan geçmed
 
 ### Bağımlılıklar
 
-- github.com/klauspost/compress 1.20.1 binary'ye eklendi (zstd çözücü). Lisansı `THIRD_PARTY_NOTICES.txt` içindedir.
+- github.com/klauspost/compress 1.20.2 binary'ye eklendi (zstd çözücü; 1.20.1'deki GO-2026-6865 açığı bu sürümde kapalı). Lisansı `THIRD_PARTY_NOTICES.txt` içindedir.
 
 ### Dosyalar
 
