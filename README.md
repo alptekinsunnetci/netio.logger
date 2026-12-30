@@ -523,6 +523,30 @@ Bundan sonra her damga bakiyeden düşülür; son 30 günün ortalama kullanım�
 
 Her saatlik akış dosyası bir damga harcar; DHCP kayıtları açıksa DHCP kaydı gelen her saat bir damga daha harcar.
 
+### Zamane sorun giderme
+
+Zamane bir isteği reddettiğinde [Sistem durumu](#sistem-durumu) sayfası `zamane rejected the request: PKI status 2: <gerekçe>` biçiminde bir hata gösterir. Gerekçe Kamu SM sunucusundan gelir (örneğin `… kredisi yetersiz!`). Sunucu gerekçe göndermezse hata `PKI status 2 (no reason given …)` olur ve sebebi anlamak için şu iki adım gerekir:
+
+1. **İstemcinin çıktısına bakın.** Her retten sonra servis günlüğüne, istemcinin yazdıklarının tek satırlık bir özeti düşer (şifre maskelenir, Java yığın izi atlanır):
+
+   ```bash
+   sudo journalctl -u netio-logger --since today | grep 'Zamane client output' | tail -n 3
+   ```
+
+2. **Hesabı ve kalan krediyi damga harcamadan sorgulayın.** Zamane istemcisinin `-K` seçeneği yalnızca kalan krediyi sorar. Varsayılan kurulumda JAR `/home/netio/zamane/` altındadır:
+
+   ```bash
+   JAR=$(ls /home/netio/zamane/*.jar | head -n 1)
+   read -rp "Müşteri no: " ZU; read -rsp "Şifre: " ZP; echo
+   sudo -u netio java -jar "$JAR" -K http://zd.kamusm.gov.tr 80 "$ZU" "$ZP"; unset ZU ZP
+   ```
+
+   - Komut kalan krediyi gösteriyor ve kredi sıfırdan büyükse müşteri numarası ile şifre doğrudur. Servisin istekleri yine de reddediliyorsa netio.logger'da kayıtlı bilgiler farklı olabilir: [Ayarlar](#ayarlar) sayfasından müşteri numarasını ve şifreyi yeniden girin.
+   - Kredi 0 ise Kamu SM'den kredi yükleyin ve yüklenen miktarı [Kredi takibi](#kredi-takibi) kartına girin.
+   - Sorgu da reddediliyorsa müşteri numarası, şifre veya hesabın durumu için Kamu SM ile görüşün ve günlükteki çıktıyı iletin.
+
+Şifre `read -s` ile okunduğu için kabuk geçmişine yazılmaz; ancak istemci çalıştığı sürece `ps` çıktısında görünebilir.
+
 ## Saklama süresi
 
 `RETENTION_DAYS` sıfırdan büyükse, arşiv dizinindeki gün klasörleri (`archive/YYYY/MM/DD`) klasör adındaki tarihe göre o kadar günden eskiyse silinir. Kontrol açılışta ve 6 saatte bir yapılır. Yalnızca `.zip` arşivleri ve yarım kalmış geçici dosyalar silinir; klasörde başka bir dosya varsa klasör bırakılır. DHCP arşivlerine (`archive/dhcp`) aynı süre uygulanır; denetim kaydı silinmez. İmzalanmayı bekleyen dosyalar (`logs/`) hiçbir zaman silinmez. Silinen arşivler `netio_archives_deleted_total` metriğiyle sayılır.

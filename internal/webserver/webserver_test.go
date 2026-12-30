@@ -618,6 +618,22 @@ func TestStatusZamaneCredit(t *testing.T) {
 	}
 }
 
+func TestStatusZamaneRejected(t *testing.T) {
+	e := newEnv(t, "p", func(o *Options) {
+		o.Finalizer = &fakeFinalizer{worker.FinalizerStatus{
+			LastTimestampErr: "zamane rejected the request: PKI status 2 (no reason given)",
+			LastFailure:      o.Now(),
+		}}
+	})
+	var st struct{ Warnings []Warning }
+	get(t, e.h, "/api/status", &st)
+	if len(st.Warnings) == 0 || st.Warnings[0].Key != "tsa" || st.Warnings[0].Level != "error" ||
+		!strings.HasPrefix(st.Warnings[0].Message, "Zamane zaman damgası isteğini reddetti (zamane rejected the request: PKI status 2 (no reason given))") ||
+		!strings.Contains(st.Warnings[0].Message, "journalctl -u netio-logger") {
+		t.Fatalf("warnings: %+v", st.Warnings)
+	}
+}
+
 func TestAuditLog(t *testing.T) {
 	h, _ := testServer(t, "p")
 	get(t, h, "/api/logs?date=2026/03/06&hour=07&ip=10.0.0.1", nil)

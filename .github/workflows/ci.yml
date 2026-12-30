@@ -33,6 +33,13 @@ jobs:
           for f in $(find internal/webserver/static -name '*.js'); do
             node --input-type=module --check < "$f" || { echo "syntax error in $f"; exit 1; }
           done
+      # A const used before its declaration passes the syntax check but
+      # throws when the page mounts, so look for that too.
+      - name: Web UI lint
+        run: >-
+          npx --yes eslint@10.17.0 --no-config-lookup
+          --rule '{"no-use-before-define": ["error", {"functions": false, "classes": true, "variables": false}]}'
+          internal/webserver/static/assets/js
       - name: setup.sh
         run: |
           bash -n setup.sh

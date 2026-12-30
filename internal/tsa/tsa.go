@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alptekinsunnetci/netio.logger/internal/chain"
 	"github.com/alptekinsunnetci/netio.logger/internal/config"
@@ -152,6 +153,9 @@ func zamane(ctx context.Context, path string, s *config.TSASettings) error {
 	output := strings.TrimSpace(strings.ReplaceAll(string(out), s.ZamanePass, "********"))
 	if reason := zamaneRejection(output); reason != "" {
 		os.Remove(zd)
+		// The reason alone is often not enough (the server may send none),
+		// so keep what the client printed for the journal.
+		log.Printf("Zamane client output for %s: %s", path, zamaneExcerpt(output, false, 2000))
 		return errors.New("zamane rejected the request: " + reason)
 	}
 	if err != nil {
@@ -166,20 +170,69 @@ func zamane(ctx context.Context, path string, s *config.TSASettings) error {
 
 // pkiStatusRe matches the refusal the Zamane client logs, for example
 // "PKI Status: 2, Status String: 12345 musterisinin kredisi yetersiz!",
-// followed on the same or the next line by a Java stack trace.
-var pkiStatusRe = regexp.MustCompile(`(?m)PKI Status:\s*(\d+),\s*Status String:\s*(.*?)\s*(?:tr\.gov\.|$)`)
+// followed on the same or the next line by a Java stack trace. Blanks are
+// matched within the line only, so an empty status string is not taken from
+// the line after it.
+var pkiStatusRe = regexp.MustCompile(`(?m)PKI Status:[ \t]*(\d+),[ \t]*Status String:[ \t]*(.*?)[ \t]*(?:tr\.gov\.|$)`)
 
 // zamaneRejection returns the reason the server gave for refusing a request
-// (PKI status 2 and above, RFC 3161), or "" if the output holds none.
+// (PKI status 2 and above, RFC 3161), or "" if the output holds none. When
+// the server sent no status string, the rest of what the client printed is
+// appended instead, so the operator has something to go on.
 func zamaneRejection(output string) string {
-	m := pkiStatusRe.FindStringSubmatch(output)
-	if m == nil || m[1] == "0" || m[1] == "1" { // granted, grantedWithMods
+	status := ""
+	for _, m := range pkiStatusRe.FindAllStringSubmatch(output, -1) {
+		if m[1] == "0" || m[1] == "1" { // granted, grantedWithMods
+			return ""
+		}
+		if status == "" {
+			status = m[1]
+		}
+		if reason := strings.TrimSpace(m[2]); m[1] == status && reason != "" && reason != "null" {
+			return "PKI status " + status + ": " + reason
+		}
+	}
+	if status == "" {
 		return ""
 	}
-	if m[2] == "" {
-		return "PKI status " + m[1]
+	if rest := zamaneExcerpt(output, true, 300); rest != "" {
+		return "PKI status " + status + " (no reason given; client output: " + rest + ")"
 	}
-	return "PKI status " + m[1] + ": " + m[2]
+	return "PKI status " + status + " (no reason given)"
+}
+
+// logPrefixRe matches the timestamp and level the Zamane client puts in
+// front of its log lines, such as "[2026-Dec-30 11:12:37,983 AM] [ERROR] : ".
+var logPrefixRe = regexp.MustCompile(`^\[[^\]]*\]\s*\[[A-Z]+\s*\]\s*:?\s*`)
+
+// zamaneExcerpt condenses the client output into one line of at most max
+// bytes: Java stack frames are dropped, log prefixes stripped and repeated
+// lines kept once. With skipStatus the lines that only repeat the PKI status
+// are left out too.
+func zamaneExcerpt(output string, skipStatus bool, max int) string {
+	var parts []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(logPrefixRe.ReplaceAllString(strings.TrimSpace(line), ""))
+		if line == "" || seen[line] || strings.HasPrefix(line, "at ") ||
+			(strings.HasPrefix(line, "...") && strings.HasSuffix(line, " more")) {
+			continue
+		}
+		if skipStatus && strings.Contains(line, "PKI Status:") {
+			continue
+		}
+		seen[line] = true
+		parts = append(parts, line)
+	}
+	out := strings.Join(parts, " | ")
+	if len(out) > max {
+		cut := max
+		for cut > 0 && !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		out = out[:cut] + "…"
+	}
+	return out
 }
 
 // HasTimestamp reports whether path already has a timestamp: a Zamane token,

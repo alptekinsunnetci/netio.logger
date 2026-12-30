@@ -126,14 +126,43 @@ func TestZamaneRejection(t *testing.T) {
 	for in, want := range map[string]string{
 		credit: "PKI status 2: 12345 musterisinin kredisi yetersiz!",
 		"[ERROR] : PKI Status: 2, Status String: bad request tr.gov.tubitak.X: PKI Status: 2": "PKI status 2: bad request",
-		"PKI Status: 3, Status String: ":               "PKI status 3",
+		"PKI Status: 3, Status String: ":               "PKI status 3 (no reason given)",
+		"PKI Status: 2, Status String: null":           "PKI status 2 (no reason given)",
+		"PKI Status: 2, Status String: kredi yok \r\n": "PKI status 2: kredi yok",
 		"PKI Status: 0, Status String: Operation Okay": "",
 		"[INFO ] : Zaman damgasi olusturuldu.":         "",
 		"":                                             "",
+		// No reason from the server: the other client lines stand in for it.
+		"[2026-Dec-30 11:12:37,524 AM] [INFO ] : Zaman damgasi olusturulacak.\n" +
+			"[2026-Dec-30 11:12:37,983 AM] [ERROR] : PKI Status: 2, Status String: \n" +
+			"tr.gov.tubitak.uekae.esya.api.common.ESYAException: PKI Status: 2, Status String: \n" +
+			"\tat tr.gov.tubitak.uekae.esya.api.infra.tsclient.TSClient.a(TSClient.java) ~[ZamaneKS.jar:3.1.32]\n" +
+			"\t... 3 more": "PKI status 2 (no reason given; client output: Zaman damgasi olusturulacak.)",
+		// The reason may come only with a later line.
+		"[ERROR] : PKI Status: 2, Status String: \nESYAException: PKI Status: 2, Status String: hesap pasif": "PKI status 2: hesap pasif",
 	} {
 		if got := zamaneRejection(in); got != want {
 			t.Errorf("zamaneRejection(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestZamaneExcerpt(t *testing.T) {
+	out := "[2026-Dec-30 11:12:37,524 AM] [INFO ] : Baglaniliyor\n" +
+		"[2026-Dec-30 11:12:37,983 AM] [ERROR] : PKI Status: 2, Status String: x\n" +
+		"tr.gov.tubitak.uekae.esya.api.common.ESYAException: PKI Status: 2, Status String: x\n" +
+		"\tat a.b(C.java:1)\n\tat d.e(F.java:2)\n\t... 7 more\n" +
+		"[2026-Dec-30 11:12:38,001 AM] [INFO ] : Baglaniliyor\n"
+	want := "Baglaniliyor | PKI Status: 2, Status String: x | " +
+		"tr.gov.tubitak.uekae.esya.api.common.ESYAException: PKI Status: 2, Status String: x"
+	if got := zamaneExcerpt(out, false, 2000); got != want {
+		t.Errorf("excerpt = %q, want %q", got, want)
+	}
+	if got := zamaneExcerpt(out, true, 2000); got != "Baglaniliyor" {
+		t.Errorf("excerpt without status = %q", got)
+	}
+	if got := zamaneExcerpt("ğğğğ", false, 3); got != "ğ…" {
+		t.Errorf("cut excerpt = %q", got)
 	}
 }
 

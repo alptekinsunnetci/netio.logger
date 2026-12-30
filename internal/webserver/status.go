@@ -358,6 +358,8 @@ func (s *server) warnings(sn *snapshot) []Warning {
 		switch err := fin.LastTimestampErr; {
 		case strings.Contains(err, "zamane rejected") && strings.Contains(strings.ToLower(err), "kredi"):
 			add("tsa_credit", "error", "Zamane zaman damgası kredisi tükendi (%s). Kamu SM hesabınıza kredi yükleyin; bekleyen dosyalar log dizininde korunur ve kredi yüklendikten sonraki ilk denemede (en geç 15 dakika) sırayla imzalanır.", err)
+		case strings.Contains(err, "zamane rejected"):
+			add("tsa", "error", "Zamane zaman damgası isteğini reddetti (%s). Olası nedenler: kredi tükenmiş, müşteri numarası veya şifre hatalı, hesap kapalı ya da süresi dolmuş. Kalan krediyi damga harcamadan sorgulamak için README'deki Zamane sorun giderme bölümüne bakın; istemcinin çıktısı servis günlüğündedir (journalctl -u netio-logger). Dosyalar imzalanana kadar log dizininde bekler ve düzenli olarak yeniden denenir.", err)
 		case err != "":
 			add("tsa", "error", "Zaman damgası alınamıyor: %s. Dosyalar imzalanana kadar log dizininde bekler ve düzenli olarak yeniden denenir.", err)
 		}

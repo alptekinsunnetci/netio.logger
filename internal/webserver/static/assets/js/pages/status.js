@@ -82,14 +82,13 @@ export function mount(root, params, ctx) {
   const storage = h('div', { class: 'card-body' });
   const system = h('div', { class: 'card-body' });
   const audit = h('div');
+  const card = (iconName, title, sub, body) => h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('div', {}, h('h2', { class: 'card-title' }, icon(iconName), title), sub)), body);
   const creditBody = h('div', { class: 'card-body' });
   const notifyBody = h('div', { class: 'card-body' });
   const safetyBody = h('div', { class: 'card-body' });
   const creditCard = card('coins', 'Zamane kredisi', h('div', { class: 'card-sub', text: 'Her saatlik dosya bir zaman damgası harcar. Kalan kredi, girilen bakiyeden sayılan damgalar düşülerek tahmin edilir.' }), creditBody);
   const admin = ctx.session?.role === 'admin';
-
-  const card = (iconName, title, sub, body) => h('section', { class: 'card' },
-    h('div', { class: 'card-head' }, h('div', {}, h('h2', { class: 'card-title' }, icon(iconName), title), sub)), body);
 
   const loading = h('div', { class: 'page-loading', role: 'status' }, spinner(), 'Durum alınıyor…');
   const content = h('div', { class: 'stack', hidden: true },
