@@ -18,6 +18,7 @@ import (
 	"github.com/alptekinsunnetci/netio.logger/internal/chain"
 	"github.com/alptekinsunnetci/netio.logger/internal/verify"
 	"github.com/alptekinsunnetci/netio.logger/internal/webauth"
+	_ "github.com/alptekinsunnetci/netio.logger/internal/zipcompat" // legacy zstd archives
 )
 
 // Hour states shown on the archive page.

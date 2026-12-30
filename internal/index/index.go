@@ -29,6 +29,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	_ "github.com/alptekinsunnetci/netio.logger/internal/zipcompat" // legacy zstd archives
 )
 
 // Ext is appended to the archive path to name its index.

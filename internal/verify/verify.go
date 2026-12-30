@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/alptekinsunnetci/netio.logger/internal/chain"
+	_ "github.com/alptekinsunnetci/netio.logger/internal/zipcompat" // legacy zstd archives
 	"github.com/digitorus/timestamp"
 )
 

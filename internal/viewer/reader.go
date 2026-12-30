@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/alptekinsunnetci/netio.logger/internal/models"
+	_ "github.com/alptekinsunnetci/netio.logger/internal/zipcompat" // legacy zstd archives
 )
 
 // LateWrite bounds how long after its timestamp a record can be written.

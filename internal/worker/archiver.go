@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/alptekinsunnetci/netio.logger/internal/index"
+	_ "github.com/alptekinsunnetci/netio.logger/internal/zipcompat" // legacy zstd archives
 )
 
 // sidecarExts are the files that belong to an hourly log file.

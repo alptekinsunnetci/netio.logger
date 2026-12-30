@@ -6,6 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/digitorus/timestamp v0.0.0-20250524132541-c45532741eea
+	github.com/klauspost/compress v1.20.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/tehmaze/netflow v0.0.0-20240303214733-8c13bb004068
 	golang.org/x/sys v0.51.0
