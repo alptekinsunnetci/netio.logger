@@ -2,6 +2,50 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.7] - 2026-12-30
+
+Web arayüzündeki sekme ve diyalog kimlikleri artık rastgele sayı yerine bir sayaçla üretiliyor. Bu, kod taramasının (CodeQL) işaretlediği bir noktaydı; istismar edilebilir bir açık yoktu. README de baştan güncellendi. Servisin çalışmasında bir değişiklik yok.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. Log dizininde imzalanmayı bekleyen çok sayıda saatlik dosya varsa 1.2.4'ün güncelleme notları geçerlidir: ikinci komutu kullanın. 1.1.x'ten geliyorsanız 1.2.0'ın notları da geçerlidir. Güncellemeden sonra açık sekmeleri yenileyin.
+
+### Düzeltmeler
+
+- **Web arayüzü:** Sekmeleri panellerine, diyalogları başlıklarına bağlayan HTML kimlikleri `Math.random()` yerine sayfa içinde artan bir sayaçla üretiliyor.
+  - Bu kimlikler yalnızca ekran okuyucular (ARIA) içindir ve gizli değildir; tahmin edilmeleri hiçbir şeye izin vermiyordu.
+  - Sayaç sayesinde iki kimliğin çakışması da olanaksız.
+  - Kod taraması uyarısı: `js/insecure-randomness`.
+
+### Belgeler
+
+- README baştan güncellendi:
+  - Hızlı başlangıç ve Sorun giderme bölümleri ile okunan NetFlow/IPFIX alanlarının tablosu eklendi.
+  - Özellikler konularına göre gruplandı.
+  - Durum ve Ayarlar sekmeleri, sunucu ayarları ve yönetici yetkileri güncel arayüze göre anlatıldı.
+- README'deki ekran görüntüleri güncel arayüzle yeniden çekildi ve "Kim kullanıyordu?" sayfasının görüntüsü eklendi. Görüntülerde yalnızca özel adresler, CGNAT aralığı ve dokümantasyon adresleri içeren örnek veriler var.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Programa dahil edilen kütüphanelerin lisansları |
+
 ## [1.2.6] - 2026-12-30
 
 Web arayüzündeki Durum ve Ayarlar sayfaları sekmelere ayrıldı. Sayfalar uzayıp karışık hale geldiği için her konu kendi sekmesine taşındı. Servisin çalışmasında bir değişiklik yok.
