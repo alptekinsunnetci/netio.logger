@@ -104,6 +104,14 @@ func TestAppendCSV(t *testing.T) {
 	}
 }
 
+// loopback is the IPv4 loopback address on the port of a, so that the
+// sender is 127.0.0.1 whichever address family the wildcard listener
+// prefers (Linux dials [::]:port over ::1, Windows over 127.0.0.1).
+func loopback(a net.Addr) string {
+	_, port, _ := net.SplitHostPort(a.String())
+	return net.JoinHostPort("127.0.0.1", port)
+}
+
 func TestReceiver(t *testing.T) {
 	var mu sync.Mutex
 	var got []Record
@@ -118,7 +126,7 @@ func TestReceiver(t *testing.T) {
 	defer rc.Stop()
 	udpAddr, tcpAddr := rc.Addr()
 
-	u, err := net.Dial("udp", udpAddr.String())
+	u, err := net.Dial("udp", loopback(udpAddr))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +134,7 @@ func TestReceiver(t *testing.T) {
 	fmt.Fprint(u, "<30>Mar  6 10:00:02 dhcp1 dhcpd[1]: DHCPDISCOVER from 00:11:22:aa:bb:cc via eth1")
 	u.Close()
 
-	c, err := net.Dial("tcp", tcpAddr.String())
+	c, err := net.Dial("tcp", loopback(tcpAddr))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +182,10 @@ func TestReceiverRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	udpAddr, _ := rc.Addr()
-	u, _ := net.Dial("udp", udpAddr.String())
+	u, err := net.Dial("udp", loopback(udpAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
 	fmt.Fprint(u, "dhcpd: DHCPACK on 10.20.0.15 to 00:11:22:aa:bb:cc via eth1")
 	u.Close()
 	deadline := time.Now().Add(5 * time.Second)
