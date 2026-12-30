@@ -2,6 +2,68 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.4] - 2026-12-30
+
+`config.env` dosyasındaki ayarların bir kısmı artık web arayüzünden değiştirilebiliyor: izin verilen cihazlar, saklama süresi, bildirimler, doğrulama ve yedekleme aralığı. Servis de arayüzden yeniden başlatılabiliyor. Ayrıca güncellemenin, servis açılışta çok sayıda bekleyen saatlik dosyayı denetlerken yanlışlıkla geri alınması düzeltildi.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. 1.1.x'ten geliyorsanız 1.2.0'ın güncelleme notları da geçerlidir.
+
+Log dizininde imzalanmayı veya arşivlenmeyi bekleyen çok sayıda saatlik dosya varsa (ör. daha önceki bir güncelleme "Yeni sürüm sağlıklı başlamadı" diyerek geri alındıysa), güncellemeyi ikinci komutla, yani GitHub'daki güncel scriptle yapın. Kurulu yönetim komutu güncelleme sırasında kendi eski sürümüyle çalışır ve 30 saniye sonra vazgeçer. Servis açılışta bu dosyaları bir kez denetler; denetim bitene kadar gelen akışlar kaydedilemez, bu yüzden güncellemeyi trafiğin az olduğu bir saatte yapın.
+
+### Yeni özellikler
+
+- **Sunucu ayarları** (Ayarlar sayfası, yalnızca yöneticiler). Şu ayarlar arayüzden değiştirilebilir: `ALLOWED_EXPORTERS`, `LOG_IPV6`, `WORKER_COUNT`, `RETENTION_DAYS`, bildirim ayarları (`EXPORTER_SILENCE_MINUTES`, `ALERT_REPEAT_HOURS`, e-posta/SMTP ve SMTP şifresi, webhook, Telegram), `VERIFY_INTERVAL_HOURS`, `VERIFY_FULL_DAYS`, `BACKUP_INTERVAL_MINUTES` ve `SYSLOG_ALLOWED`.
+  - Değişiklikler çalışma dizinindeki `panel_settings.env` ve `panel_smtp_pass` dosyalarına yazılır ve `config.env`'deki değerlerin yerine geçer.
+  - Değişiklikler servis yeniden başlatılınca geçerli olur. Bekleyen değişiklikler işaretlenir; systemd altında çalışan kurulumlarda servis aynı karttan yeniden başlatılır.
+  - Değerler kurulum scriptinin kurallarıyla denetlenir. Saklama süresini kısaltmak ayrıca onay ister.
+  - Telegram token'ı ve webhook adresinin yolu gösterilmez. Kayıtlı SMTP şifresi yalnızca girildiği sunucu, port, bağlantı güvenliği ve kullanıcı adıyla kullanılır.
+  - Her değişiklik denetim kaydına yazılır.
+- **Kurulum scripti:**
+  - `reconfigure`, arayüzde değiştirilen değerleri varsayılan olarak sunar, `config.env` dosyasına taşır ve panel dosyalarını siler.
+  - `status` arayüzde değiştirilen ayarları listeler.
+  - `update` ve `reconfigure` panel dosyalarını yedekler ve geri alırken geri yükler.
+  - `uninstall --purge` panel dosyalarını da siler.
+- **API:**
+  - Yeni uçlar: `GET`/`POST /api/server-settings` ve `POST /api/restart` (yöneticiler).
+  - `GET /api/session` servisin başlama zamanını (`started`) da döndürür.
+
+### Düzeltmeler
+
+- **Geri alınan güncelleme:** Servis açılışta log dizinindeki bekleyen saatlik dosyaları denetler. Bu dosyalar çoksa denetim uzun sürüyordu; kurulum scripti 30 saniye sonra servisi sağlıksız sayıp eski sürüme dönüyordu.
+  - `/health` artık denetim sürerken HTTP 503 ile `{"status":"STARTING","phase":"recovery","done":…,"total":…}` döner. Önceden bu sırada hiç yanıt vermiyordu.
+  - Script ilerleme olduğu sürece bekler ve 30 saniyede bir durumu yazar.
+  - Servis çökerse veya 5 dakika boyunca ilerleme olmazsa script yine eski sürüme döner.
+  - Servis denetimi ve ilerlemesini loglar (`Recovery: checking N hourly file(s)`).
+- **reconfigure:** `config.env` dosyasına elle yazılmış `VERIFY_INTERVAL_HOURS` ve `VERIFY_FULL_DAYS` değerleri varsayılanlara (24 ve 30) dönüyordu. Artık korunuyorlar.
+
+### Belgeler
+
+- README'ye "Sunucu ayarları" bölümü eklendi. Bölüm, ayarların nasıl saklandığını, yeniden başlatmayı, gizli değerleri ve güvenlik duvarı kurallarını anlatıyor; API tablosu da güncellendi.
+- Kurulum scripti bölümüne güncelleme sırasındaki bekleme ve geri alma kuralları, izleme bölümüne `STARTING` durumu eklendi.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
+
 ## [1.2.3] - 2026-12-30
 
 Zamane'nin ret gerekçesi bazı durumlarda gösterilmiyordu: Kamu SM'nin `tr.gov.…` ile başlayan mesajları "gerekçe yok" diye özetleniyordu. Bu mesajlar artık olduğu gibi görünüyor.
