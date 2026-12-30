@@ -2,6 +2,46 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.1] - 2026-12-30
+
+1.2.0'da Sistem durumu sayfası açılmıyordu; bu sürüm bunu düzeltir. Zamane bir isteği gerekçe vermeden reddettiğinde sebebin bulunabilmesi için istemci çıktısı artık servis günlüğüne yazılıyor. 1.2.0 kullanıyorsanız güncelleyin.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. 1.1.x'ten geliyorsanız 1.2.0'ın güncelleme notları da geçerlidir.
+
+### Düzeltmeler
+
+- Sistem durumu sayfası 1.2.0'da tarayıcıda `Cannot access 'card' before initialization` hatası verip boş kalıyordu. Sayfa yeniden açılıyor. CI artık web arayüzü betiklerinde tanımından önce kullanılan değişkenleri de arıyor.
+- Zamane bir isteği reddettiğinde istemcinin çıktısı, şifre maskelenmiş ve Java yığın izi atlanmış olarak servis günlüğüne tek satırda yazılır (`Zamane client output`). Sunucu gerekçe göndermediğinde hata metni `PKI status 2 (no reason given …)` olur ve istemcinin yazdığı diğer satırları içerir.
+- Gerekçe satırı boş geldiğinde Zamane yanıtı bir sonraki satırdan yanlış okunabiliyordu (ör. gerekçe yerine `at`). Düzeltildi.
+- Sistem durumu sayfası, kredi dışındaki Zamane retlerinde olası nedenleri sayan ayrı bir uyarı gösterir.
+
+### Belgeler
+
+- README'ye "Zamane sorun giderme" bölümü eklendi: hesabı ve kalan krediyi damga harcamadan sorgulama (`-K`) ve servis günlüğünde istemci çıktısını bulma.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
+
 ## [1.2.0] - 2026-12-30
 
 CGNAT desteği tamamlandı ve "Kim kullanıyordu?" sorgusu eklendi. DHCP kayıtları, birden çok kullanıcı ve rol, kalıcı denetim kaydı, delil paketi, bildirimler, Zamane kredi takibi, arka planda arşiv doğrulama ve yedekleme geldi. Tek adres aramaları artık 31 güne kadar yapılabiliyor.
