@@ -122,7 +122,7 @@ func TestNetFlowV9MultipleTemplatesInOneSet(t *testing.T) {
 		t.Fatalf("got %d records, want 1", len(got))
 	}
 	line := string(got[0].AppendCSV(nil))
-	want := time.Unix(1767261600, 0).Format(models.TimeLayout) + ",10.0.0.5,40000,8.8.8.8,53,UDP,120,2,,,,"
+	want := time.Unix(1767261600, 0).Format(models.TimeLayout) + ",10.0.0.5,40000,8.8.8.8,53,UDP,120,2,,,,,,,,,"
 	if line != want {
 		t.Fatalf("got  %s\nwant %s", line, want)
 	}
@@ -340,7 +340,7 @@ func TestIPv6Flows(t *testing.T) {
 		t.Fatalf("got %d records, want 1", len(got))
 	}
 	line := string(got[0].AppendCSV(nil))
-	want := time.Unix(1767261600, 0).Format(models.TimeLayout) + ",2001:db8:1::10,50000,2a00:1450::5,443,TCP,800,4,,,,"
+	want := time.Unix(1767261600, 0).Format(models.TimeLayout) + ",2001:db8:1::10,50000,2a00:1450::5,443,TCP,800,4,,,,,,,,,"
 	if line != want {
 		t.Fatalf("got  %s\nwant %s", line, want)
 	}
@@ -418,8 +418,8 @@ func TestNATFields(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("%s: got %d records", c.name, len(got))
 		}
-		if line := string(got[0].AppendCSV(nil)); line != prefix+c.want {
-			t.Errorf("%s:\ngot  %s\nwant %s", c.name, line, prefix+c.want)
+		if line := string(got[0].AppendCSV(nil)); line != prefix+c.want+",,,,," {
+			t.Errorf("%s:\ngot  %s\nwant %s", c.name, line, prefix+c.want+",,,,,")
 		}
 	}
 }

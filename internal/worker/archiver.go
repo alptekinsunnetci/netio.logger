@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alptekinsunnetci/netio.logger/internal/index"
 )
 
 // sidecarExts are the files that belong to an hourly log file.
@@ -61,6 +63,14 @@ func hourOfLogPath(logPath string) (year, month, day, hour int, err error) {
 // archives are never overwritten: if one exists with different content the
 // new archive gets a _2, _3, ... suffix.
 func ArchiveHour(logPath, archiveDir, systemID string) error {
+	return ArchiveHourIndexed(logPath, archiveDir, systemID, nil)
+}
+
+// ArchiveHourIndexed is ArchiveHour that also writes the archive's address
+// index (see package index) from the given columns of the log, before the
+// originals are removed. A failure to index is logged, not returned: the
+// background indexer retries, and searches read unindexed archives in full.
+func ArchiveHourIndexed(logPath, archiveDir, systemID string, indexCols []int) error {
 	year, month, day, hour, err := hourOfLogPath(logPath)
 	if err != nil {
 		return err
@@ -93,6 +103,9 @@ func ArchiveHour(logPath, archiveDir, systemID string) error {
 		}
 		if same {
 			log.Printf("%s is already archived in %s, removing originals", logPath, target)
+			if indexCols != nil && !index.Valid(target) {
+				writeIndex(logPath, target, indexCols)
+			}
 			removeOriginals(files, logPath)
 			return nil
 		}
@@ -102,9 +115,18 @@ func ArchiveHour(logPath, archiveDir, systemID string) error {
 	if err := writeZip(target, files); err != nil {
 		return err
 	}
+	if indexCols != nil {
+		writeIndex(logPath, target, indexCols)
+	}
 	removeOriginals(files, logPath)
 	log.Printf("Archived %d files into %s", len(files), target)
 	return nil
+}
+
+func writeIndex(logPath, target string, cols []int) {
+	if err := index.BuildFile(logPath, target, cols); err != nil {
+		log.Printf("Warning: cannot index %s: %v", target, err)
+	}
 }
 
 func writeZip(target string, files []string) (err error) {

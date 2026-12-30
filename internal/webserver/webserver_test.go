@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/alptekinsunnetci/netio.logger/internal/audit"
 	"github.com/alptekinsunnetci/netio.logger/internal/chain"
 	"github.com/alptekinsunnetci/netio.logger/internal/collector"
 	"github.com/alptekinsunnetci/netio.logger/internal/config"
@@ -211,6 +212,7 @@ type logsResponse struct {
 	TotalPages   int              `json:"total_pages"`
 	FilesRead    int              `json:"files_read"`
 	FilesMissing int              `json:"files_missing"`
+	FilesSkipped int              `json:"files_skipped"`
 	From, To     string
 }
 
@@ -293,13 +295,13 @@ func TestExport(t *testing.T) {
 		t.Fatalf("file name: %q", cd)
 	}
 	want := header +
-		"2026-03-06 07:00:01,10.0.0.1,1000,1.1.1.1,53,UDP,100,1,,,,\n" +
-		"2026-03-06 07:00:02,10.0.0.2,1001,1.1.1.1,53,UDP,100,1,203.0.113.5,40001,,\n"
+		"2026-03-06 07:00:01,10.0.0.1,1000,1.1.1.1,53,UDP,100,1,,,,,,,,,\n" +
+		"2026-03-06 07:00:02,10.0.0.2,1001,1.1.1.1,53,UDP,100,1,203.0.113.5,40001,,,,,,,\n"
 	if rec.Body.String() != want {
 		t.Fatalf("csv:\n%s", rec.Body)
 	}
 	rec = get(t, h, "/api/export?from=2026-03-06T08:00:00&to=2026-03-06T08:00:00", nil)
-	if !strings.HasSuffix(rec.Body.String(), "2026-03-06 08:00:00,10.0.0.9,2001,198.51.100.7,443,TCP,10,1,,,,\n") {
+	if !strings.HasSuffix(rec.Body.String(), "2026-03-06 08:00:00,10.0.0.9,2001,198.51.100.7,443,TCP,10,1,,,,,,,,,\n") {
 		t.Fatalf("legacy line not padded:\n%s", rec.Body)
 	}
 	if c := get(t, h, "/api/export?date=2026/03/06&hour=09", nil).Code; c != http.StatusNotFound {
@@ -620,28 +622,18 @@ func TestAuditLog(t *testing.T) {
 	h, _ := testServer(t, "p")
 	get(t, h, "/api/logs?date=2026/03/06&hour=07&ip=10.0.0.1", nil)
 	do(h, "POST", "/api/login", "", "", jsonHdr, `{"username":"admin","password":"bad"}`)
-	var resp struct{ Events []AuditEvent }
+	var resp struct{ Events []audit.Event }
 	get(t, h, "/api/audit", &resp)
 	if len(resp.Events) != 2 || resp.Events[0].Action != "login_failed" || resp.Events[1].Action != "query" ||
-		resp.Events[1].User != "admin" || !strings.Contains(resp.Events[1].Detail, `ip="10.0.0.1"`) {
+		resp.Events[1].User != "admin" || resp.Events[1].Role != "admin" || !strings.Contains(resp.Events[1].Detail, `ip="10.0.0.1"`) {
 		t.Fatalf("audit: %+v", resp.Events)
 	}
 
-	a := newAuditLog(3)
-	r := httptest.NewRequest("GET", "/", nil)
-	for _, act := range []string{"a", "b", "c", "d"} {
-		a.record(r, "u", act, "")
-	}
-	if got := a.recent(10); len(got) != 3 || got[0].Action != "d" || got[2].Action != "b" {
-		t.Fatalf("ring buffer: %+v", got)
-	}
-	if got := a.recent(2); len(got) != 2 || got[0].Action != "d" {
-		t.Fatalf("limit: %+v", got)
-	}
-
 	// A user name from a failed login is attacker controlled.
+	a := &auditor{log: audit.Memory()}
+	r := httptest.NewRequest("GET", "/", nil)
 	a.record(r, "evil\nWeb audit: action=login user=\"admin\"\r\x1b[2J"+strings.Repeat("x", 100), "login_failed", "")
-	if u := a.recent(1)[0].User; strings.ContainsAny(u, "\n\r\x1b") || utf8.RuneCountInString(u) != maxAuditUser || !strings.HasSuffix(u, "…") {
+	if u := a.log.Recent(1)[0].User; strings.ContainsAny(u, "\n\r\x1b") || utf8.RuneCountInString(u) != maxAuditUser || !strings.HasSuffix(u, "…") {
 		t.Fatalf("user not clipped: %q", u)
 	}
 	// limit is capped at the buffer size.

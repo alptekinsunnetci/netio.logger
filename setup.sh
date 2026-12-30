@@ -35,6 +35,11 @@
 #   WEB_PORT  WEB_ALLOWED  METRICS_BIND  METRICS_PORT
 #   TSA_PROVIDER (freetsa|zamane)  ZAMANE_JAR  ZAMANE_USER  ZAMANE_PASS  ZAMANE_SERVER  ZAMANE_PORT
 #   INSTALL_JAVA  CONFIGURE_FIREWALL  ENABLE_NTP (evet|hayır)  TIMEZONE (örn. Europe/Istanbul)
+#   ALERT_EMAIL_TO  SMTP_HOST  SMTP_PORT  SMTP_TLS (starttls|tls|none)  SMTP_FROM  SMTP_USER  SMTP_PASS
+#   ALERT_WEBHOOK_URL  ALERT_TELEGRAM_TOKEN  ALERT_TELEGRAM_CHAT  EXPORTER_SILENCE_MINUTES
+#   BACKUP_TARGET (/dizin veya kullanici@sunucu:/yol)  BACKUP_SSH_KEY  BACKUP_INTERVAL_MINUTES
+#   BACKUP_CREATE (evet: yerel yedek dizini yoksa oluştur)
+#   SYSLOG_PORT (DHCP kayıtları için syslog portu; 0 = kapalı)  SYSLOG_ALLOWED
 #   NETIO_VERSION (--version ile aynı)  INSTALL_DIR (--install-dir ile aynı)
 
 # Windows satır sonlarıyla kaydedilmişse kendini düzelt. "curl | bash" ile
@@ -53,6 +58,7 @@ UNIT="/etc/systemd/system/${SERVICE}.service"
 CONF_DIR="/etc/netio-logger"
 CONF="$CONF_DIR/config.env"
 PASS_FILE="$CONF_DIR/web_pass"
+SMTP_PASS_PATH="$CONF_DIR/smtp_pass"
 TLS_CRT="$CONF_DIR/tls.crt"
 TLS_KEY="$CONF_DIR/tls.key"
 FW_RECORD="$CONF_DIR/firewall.rules"
@@ -214,6 +220,37 @@ valid_cidr_list() {
     for item in $(split_list "$1"); do valid_cidr "$item" || return 1; done
 }
 valid_bind() { HINT="Bir IP adresi (127.0.0.1 = yalnızca bu sunucu, 0.0.0.0 = tüm ağlar)."; [ -z "$1" ] || valid_ip "$1"; }
+valid_email()     { HINT="Bir e-posta adresi (örn. noc@ornek.com.tr)."; [[ "$1" =~ ^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; }
+valid_email_list() {
+    local a
+    [ -n "$1" ] || { HINT="En az bir e-posta adresi girin."; return 1; }
+    for a in $(split_list "$1"); do valid_email "$a" || return 1; done
+    HINT="Virgülle ayrılmış e-posta adresleri."
+}
+valid_host()      { HINT="Bir alan adı veya IP adresi (örn. smtp.ornek.com.tr)."; [[ "$1" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || valid_ip "$1"; }
+valid_opt_user()  { HINT="Harf, rakam, nokta, alt çizgi, tire, @, +; boş bırakılabilir."; [[ "$1" =~ ^[A-Za-z0-9._@+-]{0,128}$ ]]; }
+# Webhook adresi yapılandırma dosyasına tırnaksız yazılır: boşluk, tırnak, $,
+# \ ve # içeremez (systemd EnvironmentFile bunları farklı yorumlar).
+valid_webhook() {
+    HINT="http:// veya https:// ile başlayan bir adres; boşluk, tırnak, \$, \\ ve # içeremez. Boş bırakılabilir."
+    local re='^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~:/?@&+,;=%-]*)?$'
+    [ -z "$1" ] || [[ "$1" =~ $re ]]
+}
+valid_tg_token()  { HINT="BotFather'ın verdiği token (örn. 123456789:AAF...); boş bırakılabilir."; [ -z "$1" ] || [[ "$1" =~ ^[0-9]{3,20}:[A-Za-z0-9_-]{20,100}$ ]]; }
+valid_tg_chat()   { HINT="Sayısal sohbet kimliği (örn. 123456789, grup için -100...) veya @kanaladi."; [[ "$1" =~ ^-?[0-9]{1,20}$ ]] || [[ "$1" =~ ^@[A-Za-z0-9_]{5,64}$ ]]; }
+valid_minutes()   { HINT="0 (kapalı) veya 1-10080 arası dakika."; [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$1" -le 10080 ]; }
+valid_hours()     { HINT="0 (kapalı) veya 1-8760 arası saat."; [[ "$1" =~ ^[0-9]{1,4}$ ]] && [ "$1" -le 8760 ]; }
+valid_backup_minutes() { HINT="5-10080 arası dakika."; [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$1" -ge 5 ] && [ "$1" -le 10080 ]; }
+# Yerel dizin (@ ve : içeremez) veya kullanici@sunucu:/yol.
+valid_backup_target() {
+    HINT="Mutlak bir dizin (örn. /mnt/yedek/netio) veya kullanici@sunucu:/yol (SSH + rsync); boş bırakılabilir."
+    [ -z "$1" ] && return 0
+    [[ "$1" != *..* ]] || return 1
+    { [[ "$1" =~ ^/[A-Za-z0-9._/+-]*$ ]] && [[ "$1" =~ [A-Za-z0-9._+-] ]]; } ||
+        [[ "$1" =~ ^[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,253}:/[A-Za-z0-9._/-]*$ ]]
+}
+# path_within YOL DİZİN -> YOL, DİZİN'in kendisi veya altındaysa 0
+path_within() { case "${1%/}/" in "${2%/}"/*) return 0 ;; esac; return 1; }
 split_list() { local -a a; read -r -a a <<<"${1//,/ }"; echo "${a[*]}"; }
 to_bool() {
     case "${1,,}" in
@@ -422,6 +459,23 @@ ensure_tools() {
     ok "Gerekli araçlar kuruldu"
 }
 
+# SSH ile yedekleme için rsync ve ssh istemcisi. Kurulamazsa yalnızca uyarır.
+ensure_backup_tools() {
+    local missing=() cmd
+    for cmd in rsync ssh ssh-keygen; do
+        command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+    done
+    [ ${#missing[@]} -gt 0 ] || return 0
+    info "Yedekleme için kuruluyor: ${missing[*]}"
+    case "$PKG" in
+        apt) pkg_install rsync openssh-client || true ;;
+        dnf | yum) pkg_install rsync openssh-clients || true ;;
+    esac
+    for cmd in "${missing[@]}"; do
+        command -v "$cmd" >/dev/null 2>&1 || warn "$cmd kurulamadı; yedekleme çalışmaz. Elle kurun."
+    done
+}
+
 is_installed() { [ -f "$UNIT" ]; }
 is_legacy()    { is_installed && [ ! -f "$CONF" ]; }
 
@@ -510,7 +564,9 @@ fetch_binary() {
 # ---------------------------------------------------------- yapılandırma dosyası
 # Değerler bilerek basit bir karakter kümesiyle sınırlıdır: dosya hem systemd
 # (EnvironmentFile) hem de bu script tarafından tırnak gerektirmeden okunur.
-CONF_KEYS="SYSTEM_ID LISTEN_PORT ALLOWED_EXPORTERS LOG_IPV6 WORKER_COUNT LOG_DIR ARCHIVE_DIR RETENTION_DAYS WEB_PORT WEB_USER WEB_PASS_FILE WEB_TLS_CERT WEB_TLS_KEY METRICS_BIND METRICS_PORT SETUP_WEB_TLS SETUP_WEB_ALLOWED"
+CONF_KEYS="SYSTEM_ID LISTEN_PORT ALLOWED_EXPORTERS LOG_IPV6 WORKER_COUNT LOG_DIR ARCHIVE_DIR RETENTION_DAYS WEB_PORT WEB_USER WEB_PASS_FILE WEB_TLS_CERT WEB_TLS_KEY METRICS_BIND METRICS_PORT
+EXPORTER_SILENCE_MINUTES ALERT_REPEAT_HOURS ALERT_EMAIL_TO SMTP_HOST SMTP_PORT SMTP_TLS SMTP_FROM SMTP_USER SMTP_PASS_FILE ALERT_WEBHOOK_URL ALERT_TELEGRAM_TOKEN ALERT_TELEGRAM_CHAT
+VERIFY_INTERVAL_HOURS VERIFY_FULL_DAYS BACKUP_TARGET BACKUP_SSH_KEY BACKUP_INTERVAL_MINUTES SYSLOG_PORT SYSLOG_ALLOWED SETUP_WEB_TLS SETUP_WEB_ALLOWED"
 
 conf_has() { [ -f "$CONF" ] && grep -q "^$1=" "$CONF"; }
 conf_get() { # KEY -> değer (yoksa boş)
@@ -520,11 +576,23 @@ conf_get() { # KEY -> değer (yoksa boş)
 # Uygulamaya verilecek ortam: SETUP_ ile başlayanlar yalnızca bu scripte aittir.
 conf_env() { grep -E '^[A-Z][A-Z0-9_]*=' "$CONF" | grep -v '^SETUP_' || true; }
 
+# conf_opt ANAHTAR...: yalnızca değeri olan anahtarları yazar.
+conf_opt() {
+    local key
+    for key in "$@"; do
+        if [ -n "${!key-}" ]; then echo "$key=${!key}"; fi
+    done
+}
+
 write_conf() {
     local key val tmp
     for key in $CONF_KEYS; do
         val="${!key-}"
-        [[ "$val" =~ ^[A-Za-z0-9._,:/@+-]*$ ]] || die "$key değeri desteklenmeyen karakter içeriyor: '$val'"
+        if [ "$key" = ALERT_WEBHOOK_URL ]; then
+            valid_webhook "$val" || die "$key desteklenmeyen karakter içeriyor. $HINT"
+        elif ! [[ "$val" =~ ^[A-Za-z0-9._,:/@+-]*$ ]]; then
+            die "$key değeri desteklenmeyen karakter içeriyor: '$val'"
+        fi
     done
     install -d -m 0750 -o root -g "$RUN_USER" "$CONF_DIR"
     tmp="$(mktemp "$CONF_DIR/.config.XXXXXX")"
@@ -556,6 +624,24 @@ write_conf() {
         echo "METRICS_BIND=$METRICS_BIND"
         echo "METRICS_PORT=$METRICS_PORT"
         echo ""
+        echo "# Bildirimler. Bir cihazdan bu kadar dakika akış gelmezse uyarı (0 = kapalı);"
+        echo "# süren bir sorun ALERT_REPEAT_HOURS saatte bir yeniden bildirilir (0 = bir kez)."
+        echo "EXPORTER_SILENCE_MINUTES=${EXPORTER_SILENCE_MINUTES:-15}"
+        echo "ALERT_REPEAT_HOURS=${ALERT_REPEAT_HOURS:-24}"
+        conf_opt ALERT_EMAIL_TO SMTP_HOST SMTP_PORT SMTP_TLS SMTP_FROM SMTP_USER SMTP_PASS_FILE
+        conf_opt ALERT_WEBHOOK_URL ALERT_TELEGRAM_TOKEN ALERT_TELEGRAM_CHAT
+        echo ""
+        echo "# Arşivler arka planda VERIFY_INTERVAL_HOURS saatte bir doğrulanır (0 = kapalı);"
+        echo "# doğrulanmış bir arşiv VERIFY_FULL_DAYS günde bir yeniden doğrulanır."
+        echo "VERIFY_INTERVAL_HOURS=${VERIFY_INTERVAL_HOURS:-24}"
+        echo "VERIFY_FULL_DAYS=${VERIFY_FULL_DAYS:-30}"
+        echo "# Yedekleme: yerel dizin veya kullanici@sunucu:/yol (rsync + SSH); yoksa kapalı."
+        conf_opt BACKUP_TARGET BACKUP_SSH_KEY BACKUP_INTERVAL_MINUTES
+        echo ""
+        echo "# DHCP kayıtları için syslog alıcısı (UDP ve TCP); 0 = kapalı."
+        echo "SYSLOG_PORT=${SYSLOG_PORT:-0}"
+        conf_opt SYSLOG_ALLOWED
+        echo ""
         echo "# Yalnızca setup.sh kullanır:"
         echo "SETUP_WEB_TLS=$SETUP_WEB_TLS"
         echo "SETUP_WEB_ALLOWED=$SETUP_WEB_ALLOWED"
@@ -566,16 +652,18 @@ write_conf() {
     ok "$CONF"
 }
 
-write_pass_file() { # ŞİFRE
+write_secret_file() { # DOSYA İÇERİK AÇIKLAMA
     local tmp
     install -d -m 0750 -o root -g "$RUN_USER" "$CONF_DIR"
-    tmp="$(mktemp "$CONF_DIR/.web_pass.XXXXXX")"
-    printf '%s\n' "$1" >"$tmp"
+    tmp="$(mktemp "$CONF_DIR/.secret.XXXXXX")"
+    printf '%s\n' "$2" >"$tmp"
     chown root:"$RUN_USER" "$tmp"
     chmod 0640 "$tmp"
-    mv -f "$tmp" "$PASS_FILE"
-    ok "$PASS_FILE (web şifresi; yalnızca root ve $RUN_USER okuyabilir)"
+    mv -f "$tmp" "$1"
+    ok "$1 ($3; yalnızca root ve $RUN_USER okuyabilir)"
 }
+
+write_pass_file() { write_secret_file "$PASS_FILE" "$1" "web şifresi"; }
 
 # run_as_service KOMUT...: komutu servis kullanıcısıyla, servisin çalışma
 # dizininde ve temiz bir ortamla çalıştırır.
@@ -585,8 +673,10 @@ run_as_service() {
 
 check_config() { # [BINARY] -> 0 geçerli
     local bin="${1:-$BIN}" out rc=0
-    # shellcheck disable=SC2046 # değerler boşluk içermez (write_conf denetler)
-    out="$(run_as_service $(conf_env) "$bin" -check-config 2>&1)" || rc=$?
+    local -a envs=()
+    # Satır satır okunur: webhook adresindeki ? veya * dosya adı olarak genişletilmesin.
+    mapfile -t envs < <(conf_env)
+    out="$(run_as_service ${envs[@]+"${envs[@]}"} "$bin" -check-config 2>&1)" || rc=$?
     printf '%s\n' "$out" | sed 's/^/      /'
     return $rc
 }
@@ -710,6 +800,252 @@ ask_all() { # MOD: install|reconfigure
     fi
 
     ask_tsa
+    ask_syslog
+    ask_alerts
+    ask_backup
+}
+
+# ------------------------------------------------------------------ bildirimler
+ask_alerts() {
+    local def tls_port
+    section "Bildirimler"
+    if interactive; then
+        echo "  Sorunlar (zaman damgası hatası, susan cihaz, dolan disk, azalan Zamane kredisi,"
+        echo "  bozuk arşiv, başarısız yedek...) e-posta, webhook veya Telegram ile bildirilir."
+        echo "  Hepsi isteğe bağlıdır; uyarılar her durumda web arayüzünde görünür."
+    fi
+    ask EXPORTER_SILENCE_MINUTES "Bir cihazdan kaç dakika akış gelmezse uyarılsın (0 = kapalı)" "$(dflt EXPORTER_SILENCE_MINUTES 15)" valid_minutes
+    ALERT_REPEAT_HOURS="$(dflt ALERT_REPEAT_HOURS 24)"
+    valid_hours "$ALERT_REPEAT_HOURS" || die "ALERT_REPEAT_HOURS geçersiz: $ALERT_REPEAT_HOURS. $HINT"
+
+    def="$(dflt ALERT_EMAIL_TO "")"
+    SMTP_PASS_NEW=""
+    if ask_yn "E-posta ile bildirim gönderilsin mi?" "$(if [ -n "$def" ]; then echo e; else echo h; fi)"; then
+        ask ALERT_EMAIL_TO "Alıcılar (virgülle)" "$def" valid_email_list
+        ALERT_EMAIL_TO="$(split_list "$ALERT_EMAIL_TO" | tr ' ' ',')"
+        ask SMTP_HOST "SMTP sunucusu" "$(dflt SMTP_HOST "")" valid_host
+        ask_choice SMTP_TLS "Bağlantı güvenliği:" "$(dflt SMTP_TLS starttls)" \
+            "starttls:STARTTLS (çoğunlukla port 587)" \
+            "tls:Doğrudan TLS (çoğunlukla port 465)" \
+            "none:Şifrelemesiz (yalnızca güvenilir iç ağda, port 25)"
+        case "$SMTP_TLS" in tls) tls_port=465 ;; none) tls_port=25 ;; *) tls_port=587 ;; esac
+        if [ "$ASK_MODE" = reconfigure ] && [ "$(conf_get SMTP_TLS)" != "$SMTP_TLS" ] && [ -z "${SMTP_PORT:-}" ]; then
+            : # bağlantı türü değişti: ona uygun port önerilir
+        else
+            tls_port="$(dflt SMTP_PORT "$tls_port")"
+        fi
+        ask SMTP_PORT "SMTP portu" "$tls_port" valid_port
+        ask SMTP_FROM "Gönderen adresi" "$(dflt SMTP_FROM "")" valid_email
+        ask SMTP_USER "SMTP kullanıcı adı (kimlik doğrulama yoksa boş; temizlemek için -)" "$(dflt SMTP_USER "")" valid_opt_user
+        if [ -n "$SMTP_USER" ]; then
+            if [ -n "${SMTP_PASS:-}" ]; then
+                SMTP_PASS_NEW="$SMTP_PASS"
+            elif interactive && [ -s "$SMTP_PASS_PATH" ]; then
+                ask_secret SMTP_PASS_NEW "SMTP şifresi (boş bırakılırsa mevcut şifre korunur)" 1 1
+            elif interactive; then
+                ask_secret SMTP_PASS_NEW "SMTP şifresi" 1 0
+            elif [ ! -s "$SMTP_PASS_PATH" ]; then
+                die "SMTP_USER verildi ama SMTP_PASS yok."
+            fi
+            SMTP_PASS_FILE="$SMTP_PASS_PATH"
+        else
+            SMTP_PASS_FILE=""
+        fi
+        if [ "$SMTP_TLS" = none ] && [ -n "$SMTP_USER" ]; then
+            warn "SMTP şifresi ağda şifrelenmeden gidecek; mümkünse STARTTLS kullanın."
+        fi
+    else
+        ALERT_EMAIL_TO="" SMTP_HOST="" SMTP_PORT="" SMTP_TLS="" SMTP_FROM="" SMTP_USER="" SMTP_PASS_FILE=""
+    fi
+
+    if interactive; then
+        echo "  Webhook: \"text\" alanı olan bir JSON POST gönderilir (Slack, Mattermost, Rocket.Chat ve"
+        echo "  Google Chat doğrudan kabul eder; n8n, Node-RED gibi araçlar diğer alanları da okuyabilir)."
+    fi
+    ask ALERT_WEBHOOK_URL "Webhook adresi (kullanmayacaksanız boş; temizlemek için -)" "$(dflt ALERT_WEBHOOK_URL "")" valid_webhook
+
+    if interactive; then
+        echo "  Telegram: @BotFather ile bir bot oluşturun, botu gruba ekleyin; sohbet kimliği için"
+        echo "  https://api.telegram.org/bot<TOKEN>/getUpdates adresine bakın."
+    fi
+    ask ALERT_TELEGRAM_TOKEN "Telegram bot token (kullanmayacaksanız boş; temizlemek için -)" "$(dflt ALERT_TELEGRAM_TOKEN "")" valid_tg_token
+    if [ -n "$ALERT_TELEGRAM_TOKEN" ]; then
+        ask ALERT_TELEGRAM_CHAT "Telegram sohbet kimliği (chat id)" "$(dflt ALERT_TELEGRAM_CHAT "")" valid_tg_chat
+    else
+        ALERT_TELEGRAM_CHAT=""
+    fi
+    if interactive && [ -n "$ALERT_EMAIL_TO$ALERT_WEBHOOK_URL$ALERT_TELEGRAM_TOKEN" ]; then
+        echo "  Kurulumdan sonra web arayüzünde Durum > Bildirimler > Test gönder ile deneyebilirsiniz."
+    fi
+}
+
+alert_summary() {
+    local out=()
+    if [ -n "${ALERT_EMAIL_TO:-}" ]; then out+=("e-posta ($ALERT_EMAIL_TO)"); fi
+    if [ -n "${ALERT_WEBHOOK_URL:-}" ]; then out+=("webhook ($(sed -E 's#^(https?://[^/?]*).*#\1#' <<<"$ALERT_WEBHOOK_URL"))"); fi
+    if [ -n "${ALERT_TELEGRAM_TOKEN:-}" ]; then out+=("Telegram"); fi
+    if [ ${#out[@]} -eq 0 ]; then
+        echo "yalnızca web arayüzünde"
+    else
+        local IFS=,
+        echo "${out[*]}" | sed 's/,/, /g'
+    fi
+}
+
+# --------------------------------------------------------------------- yedekleme
+BACKUP_MKDIR=0
+BACKUP_CHOWN=0
+ask_backup() {
+    local same=""
+    BACKUP_MKDIR=0
+    BACKUP_CHOWN=0
+    section "Yedekleme"
+    if interactive; then
+        echo "  İmzalı arşivler ve denetim kaydı düzenli aralıklarla ikinci bir yere kopyalanır:"
+        echo "  yerel bir dizin (ör. bağlı NAS/USB diski: /mnt/yedek/netio) veya SSH ile"
+        echo "  kullanici@sunucu:/yol (rsync). Yedekteki arşivlerin üzerine hiçbir zaman yazılmaz."
+    fi
+    while true; do
+        ask BACKUP_TARGET "Yedek hedefi (kullanmayacaksanız boş; temizlemek için -)" "$(dflt BACKUP_TARGET "")" valid_backup_target
+        while [[ "$BACKUP_TARGET" == ?*/ && "$BACKUP_TARGET" != *:/ ]]; do BACKUP_TARGET="${BACKUP_TARGET%/}"; done
+        if [ -z "$BACKUP_TARGET" ] || [[ "$BACKUP_TARGET" != /* ]]; then break; fi
+        if path_within "$BACKUP_TARGET" "$ARCHIVE_DIR" || path_within "$ARCHIVE_DIR" "$BACKUP_TARGET" ||
+            path_within "$BACKUP_TARGET" "$LOG_DIR" || path_within "$LOG_DIR" "$BACKUP_TARGET" ||
+            path_within "$INSTALL_DIR" "$BACKUP_TARGET" || path_within "$BACKUP_TARGET" "$INSTALL_DIR/audit"; then
+            warn "Yedek dizini arşiv, log, denetim kaydı veya kurulum dizininin içinde ya da üstünde olamaz."
+        elif [ -d "$BACKUP_TARGET" ]; then
+            break
+        elif ask_yn "$BACKUP_TARGET yok. Oluşturulsun mu? (bir disk bağlayacaksanız önce onu bağlayın)" "$(yn_default "${BACKUP_CREATE:-}" h)"; then
+            BACKUP_MKDIR=1
+            break
+        fi
+        interactive || die "Yedek dizini kullanılamıyor: $BACKUP_TARGET (dizini oluşturun/bağlayın veya BACKUP_CREATE=evet verin)"
+    done
+    if [ -z "$BACKUP_TARGET" ]; then
+        BACKUP_SSH_KEY=""
+        BACKUP_INTERVAL_MINUTES=""
+        return
+    fi
+    if [[ "$BACKUP_TARGET" == /* ]]; then
+        BACKUP_SSH_KEY=""
+        if [ -d "$BACKUP_TARGET" ] && [ -d "$ARCHIVE_DIR" ] &&
+            [ "$(stat -c %d "$BACKUP_TARGET")" = "$(stat -c %d "$ARCHIVE_DIR")" ]; then
+            same=1
+        fi
+        if [ -n "$same" ]; then
+            warn "Yedek dizini arşivle aynı disk bölümünde; disk arızasına karşı korumaz."
+        fi
+        if [ -d "$BACKUP_TARGET" ] && ! { id "$RUN_USER" >/dev/null 2>&1 && runuser -u "$RUN_USER" -- test -w "$BACKUP_TARGET"; }; then
+            if ask_yn "$RUN_USER kullanıcısı $BACKUP_TARGET dizinine yazamıyor. Dizinin sahibi $RUN_USER yapılsın mı?" e; then
+                BACKUP_CHOWN=1
+            else
+                warn "Yedekleme, dizine yazma izni verilene kadar başarısız olur."
+            fi
+        fi
+    else
+        ask BACKUP_SSH_KEY "SSH özel anahtarı (yoksa oluşturulur)" "$(dflt BACKUP_SSH_KEY "$INSTALL_DIR/backup_ed25519")" valid_abs_path
+        if [ -f "$BACKUP_SSH_KEY" ] && id "$RUN_USER" >/dev/null 2>&1 && ! runuser -u "$RUN_USER" -- test -r "$BACKUP_SSH_KEY"; then
+            die "$RUN_USER kullanıcısı $BACKUP_SSH_KEY dosyasını okuyamıyor. Anahtarı $INSTALL_DIR altına kopyalayıp sahibini $RUN_USER yapın (chmod 600)."
+        fi
+    fi
+    ask BACKUP_INTERVAL_MINUTES "Yedekleme aralığı (dakika)" "$(dflt BACKUP_INTERVAL_MINUTES 60)" valid_backup_minutes
+}
+
+# Seçilen yedek hedefini hazırlar: yerel dizini oluşturur ya da SSH için
+# rsync'i kurar ve gerekirse anahtar üretir. Doğrulamadan önce çalışır.
+BACKUP_KEY_NEW=0
+prepare_backup() {
+    BACKUP_KEY_NEW=0
+    [ -n "${BACKUP_TARGET:-}" ] || return 0
+    if [[ "$BACKUP_TARGET" == /* ]]; then
+        if [ "$BACKUP_MKDIR" = 1 ] && [ ! -d "$BACKUP_TARGET" ]; then
+            mkdir -p "$BACKUP_TARGET"
+            BACKUP_CHOWN=1
+        fi
+        if [ "$BACKUP_CHOWN" = 1 ] && [ -d "$BACKUP_TARGET" ]; then
+            chown "$RUN_USER:$RUN_USER" "$BACKUP_TARGET"
+            chmod 0750 "$BACKUP_TARGET"
+        fi
+        ok "Yedek dizini: $BACKUP_TARGET"
+        return 0
+    fi
+    ensure_backup_tools
+    if [ ! -f "$BACKUP_SSH_KEY" ] && command -v ssh-keygen >/dev/null 2>&1; then
+        mkdir -p "$(dirname "$BACKUP_SSH_KEY")"
+        ssh-keygen -q -t ed25519 -N "" -C "netio.logger@$(hostname -s 2>/dev/null || echo sunucu)" -f "$BACKUP_SSH_KEY"
+        chown "$RUN_USER:$RUN_USER" "$BACKUP_SSH_KEY" "$BACKUP_SSH_KEY.pub"
+        chmod 0600 "$BACKUP_SSH_KEY"
+        BACKUP_KEY_NEW=1
+        ok "Yedekleme için SSH anahtarı oluşturuldu: $BACKUP_SSH_KEY"
+    fi
+}
+
+backup_ssh() { # KOMUT: yedek sunucusunda servis kullanıcısının anahtarıyla çalıştırır
+    run_as_service ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new \
+        -o UserKnownHostsFile="$INSTALL_DIR/backup_known_hosts" -o IdentitiesOnly=yes -i "$BACKUP_SSH_KEY" \
+        "${BACKUP_TARGET%%:*}" "$1"
+}
+
+# SSH hedefi için anahtarı gösterir ve isteğe bağlı olarak bağlantıyı dener.
+finish_backup() {
+    local dir out
+    [ -n "${BACKUP_TARGET:-}" ] && [[ "$BACKUP_TARGET" != /* ]] || return 0
+    section "Yedek sunucusu"
+    dir="${BACKUP_TARGET#*:}"
+    if [ -f "$BACKUP_SSH_KEY.pub" ]; then
+        echo "  Yedek sunucusunda ${BACKUP_TARGET%%@*} kullanıcısının ~/.ssh/authorized_keys dosyasına"
+        echo "  şu satırı ekleyin (restrict: yalnızca komut çalıştırabilir, tünel/terminal açamaz):"
+        echo ""
+        echo "    restrict $(cat "$BACKUP_SSH_KEY.pub")"
+        echo ""
+        echo "  Yedek sunucusunda rsync kurulu olmalı ve $dir dizini bu kullanıcıya yazılabilir olmalı."
+    fi
+    interactive || return 0
+    while ask_yn "Bağlantı şimdi denensin mi? (anahtarı ekledikten sonra)" "$(if [ "$BACKUP_KEY_NEW" = 1 ]; then echo h; else echo e; fi)"; do
+        if out="$(backup_ssh "mkdir -p '$dir' && test -w '$dir' && command -v rsync >/dev/null || { echo 'rsync yok veya $dir yazılamıyor' >&2; exit 1; }" 2>&1)"; then
+            ok "Yedek sunucusuna bağlanıldı: ${BACKUP_TARGET%%:*} ($dir yazılabilir, rsync var)"
+            return 0
+        fi
+        warn "Bağlantı başarısız: $(tail -n 2 <<<"$out" | tr '\n' ' ')"
+    done
+    info "Bağlantıyı daha sonra web arayüzünde Durum > Şimdi yedekle ile deneyebilirsiniz."
+}
+
+# ------------------------------------------------------------------ DHCP syslog
+ask_syslog() {
+    local def
+    section "DHCP kayıtları (syslog)"
+    if interactive; then
+        echo "  DHCP sunucularınızın (ISC dhcpd, Kea, dnsmasq, MikroTik, FortiGate) syslog kayıtları"
+        echo "  alınırsa, bir IP adresinin o anda hangi cihaza (MAC, cihaz adı) verildiği de kayda geçer"
+        echo "  ve trafik sorgularında gösterilir. DHCP kayıtları ayrı bir saatlik arşivde imzalanır:"
+        echo "  Zamane kullanıyorsanız saatte bir ek zaman damgası harcanır."
+    fi
+    def="$(dflt SYSLOG_PORT 0)"
+    if ask_yn "DHCP syslog alıcısı açılsın mı?" "$(if [ "${def:-0}" != 0 ]; then echo e; else echo h; fi)"; then
+        if [ "${def:-0}" = 0 ]; then def=514; fi
+        while true; do
+            ask SYSLOG_PORT "Syslog portu (UDP ve TCP)" "$def" valid_port
+            case "$SYSLOG_PORT" in
+                "$LISTEN_PORT" | "$WEB_PORT" | "$METRICS_PORT") ;;
+                *) break ;;
+            esac
+            interactive || die "Syslog portu NetFlow, web veya izleme portuyla aynı olamaz: $SYSLOG_PORT"
+            echo "  ${RED}Bu port NetFlow, web veya izleme için kullanılıyor.${NC}"
+            def=5514
+        done
+        if interactive; then
+            echo "  Yalnızca kendi DHCP sunucularınıza izin verin; aksi halde herkes sahte DHCP kaydı gönderebilir."
+        fi
+        ask SYSLOG_ALLOWED "İzin verilen DHCP sunucuları (IP/CIDR, virgülle; temizlemek için -)" "$(dflt SYSLOG_ALLOWED "")" valid_cidr_list
+        SYSLOG_ALLOWED="$(split_list "$SYSLOG_ALLOWED" | tr ' ' ',')"
+        if [ -z "$SYSLOG_ALLOWED" ]; then
+            warn "Syslog her adresten kabul edilecek; SYSLOG_ALLOWED ile sınırlamanız önerilir."
+        fi
+    else
+        SYSLOG_PORT=0
+        SYSLOG_ALLOWED=""
+    fi
 }
 
 # ------------------------------------------------------------------ zaman damgası
@@ -997,8 +1333,15 @@ fw_allow() { # PROTO PORT [KAYNAK]
     esac
 }
 
+# Dışarıdan erişilmesi gereken portlar (bilgi mesajları için).
+needed_ports() {
+    local p="${LISTEN_PORT}/udp (NetFlow), ${WEB_PORT}/tcp (web)"
+    if [ "${SYSLOG_PORT:-0}" -gt 0 ]; then p="$p, ${SYSLOG_PORT}/udp+tcp (DHCP syslog)"; fi
+    echo "$p"
+}
+
 apply_firewall() {
-    local src
+    local src proto
     if [ "$OPT_FIREWALL" -eq 0 ]; then
         info "Güvenlik duvarı atlandı (--no-firewall)"
         return
@@ -1006,11 +1349,11 @@ apply_firewall() {
     fw_detect
     if [ "$FW" = none ]; then
         info "Etkin bir güvenlik duvarı (ufw/firewalld) bulunamadı; kural eklenmedi."
-        info "Gerekli portlar: ${LISTEN_PORT}/udp (NetFlow), ${WEB_PORT}/tcp (web)"
+        info "Gerekli portlar: $(needed_ports)"
         return
     fi
     if ! ask_yn "$FW etkin. netio.logger için kurallar eklensin mi?" "$(yn_default "${CONFIGURE_FIREWALL:-}" e)"; then
-        warn "Kural eklenmedi. Gerekli portlar: ${LISTEN_PORT}/udp, ${WEB_PORT}/tcp"
+        warn "Kural eklenmedi. Gerekli portlar: $(needed_ports)"
         return
     fi
     touch "$FW_RECORD"
@@ -1025,6 +1368,15 @@ apply_firewall() {
         for src in $(split_list "$SETUP_WEB_ALLOWED"); do fw_allow tcp "$WEB_PORT" "$src"; done
     else
         fw_allow tcp "$WEB_PORT"
+    fi
+    if [ "${SYSLOG_PORT:-0}" -gt 0 ]; then
+        for proto in udp tcp; do
+            if [ -n "${SYSLOG_ALLOWED:-}" ]; then
+                for src in $(split_list "$SYSLOG_ALLOWED"); do fw_allow "$proto" "$SYSLOG_PORT" "$src"; done
+            else
+                fw_allow "$proto" "$SYSLOG_PORT"
+            fi
+        done
     fi
     if [ "$FW" = firewalld ]; then firewall-cmd --reload >/dev/null 2>&1 || true; fi
     ok "$FW kuralları eklendi (kayıt: $FW_RECORD)"
@@ -1046,11 +1398,18 @@ check_ports() {
     if port_busy u "$LISTEN_PORT"; then busy+=("${LISTEN_PORT}/udp"); fi
     if port_busy t "$WEB_PORT"; then busy+=("${WEB_PORT}/tcp"); fi
     if port_busy t "$METRICS_PORT"; then busy+=("${METRICS_PORT}/tcp"); fi
+    if [ "${SYSLOG_PORT:-0}" -gt 0 ]; then
+        if port_busy u "$SYSLOG_PORT"; then busy+=("${SYSLOG_PORT}/udp"); fi
+        if port_busy t "$SYSLOG_PORT"; then busy+=("${SYSLOG_PORT}/tcp"); fi
+    fi
     if [ ${#busy[@]} -eq 0 ]; then
-        ok "Portlar uygun: ${LISTEN_PORT}/udp, ${WEB_PORT}/tcp, ${METRICS_PORT}/tcp"
+        ok "Portlar uygun: $(needed_ports), ${METRICS_PORT}/tcp (izleme)"
         return
     fi
     warn "Şu portlar başka bir program tarafından kullanılıyor: ${busy[*]}"
+    if [ "${SYSLOG_PORT:-0}" -gt 0 ] && [[ " ${busy[*]} " == *" ${SYSLOG_PORT}/"* ]]; then
+        info "Syslog portunu bu sunucudaki rsyslog/syslog-ng kullanıyor olabilir; başka bir port (ör. 5514) seçebilirsiniz."
+    fi
     if interactive; then
         ask_yn "Yine de devam edilsin mi? (servis başlayamayabilir)" h || die "İptal edildi."
     else
@@ -1099,6 +1458,12 @@ write_unit() {
         case "$d" in /home/* | /root/* | /run/user/*) protect_home="read-only" ;; esac
         case "$d" in "$INSTALL_DIR" | "$INSTALL_DIR"/*) ;; *) rw="$rw $d" ;; esac
     done
+    # Yerel yedek dizini: disk bağlı değilken de servis başlasın diye "-" ile.
+    d="${BACKUP_TARGET:-}"
+    if [[ "$d" == /* ]]; then
+        case "$d" in /home/* | /root/* | /run/user/*) protect_home="read-only" ;; esac
+        case "$d" in "$INSTALL_DIR" | "$INSTALL_DIR"/*) ;; *) rw="$rw -$d" ;; esac
+    fi
     tmp="$(mktemp)"
     cat >"$tmp" <<EOF
 # setup.sh tarafından yazıldı. Ayarlar: $CONF
@@ -1222,6 +1587,9 @@ print_summary() {
         echo "                 $(openssl x509 -in "$TLS_CRT" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)"
     fi
     echo "  NetFlow/IPFIX: ${ip}:${LISTEN_PORT}/udp"
+    if [ "${SYSLOG_PORT:-0}" -gt 0 ]; then
+        echo "  DHCP syslog:   ${ip}:${SYSLOG_PORT} (udp/tcp)"
+    fi
     echo "  Sağlık:        $(health_url)"
     echo ""
     echo "  Program:       $BIN ($("$BIN" -version 2>/dev/null | awk 'NR==1{print $2}'))"
@@ -1233,6 +1601,10 @@ print_summary() {
     else
         echo "  Saklama:       süresiz (arşivler silinmez)"
     fi
+    if [ -n "${BACKUP_TARGET:-}" ]; then
+        echo "  Yedek:         $BACKUP_TARGET (${BACKUP_INTERVAL_MINUTES:-60} dakikada bir)"
+    fi
+    echo "  Bildirimler:   $(alert_summary)"
     echo ""
     echo "  ${YELLOW}Cihaz ayarı örnekleri${NC} (ayrıntılar README'de):"
     echo "    MikroTik:  /ip traffic-flow set enabled=yes"
@@ -1240,11 +1612,17 @@ print_summary() {
     echo "    Cisco:     flow exporter NETIO"
     echo "                destination ${ip}"
     echo "                transport udp ${LISTEN_PORT}"
+    if [ "${SYSLOG_PORT:-0}" -gt 0 ]; then
+        echo "    DHCP (MikroTik): /system logging action add name=netio target=remote remote=${ip} remote-port=${SYSLOG_PORT}"
+        echo "                     /system logging add topics=dhcp action=netio"
+        echo "    DHCP (rsyslog):  if \$programname startswith 'dhcpd' or \$programname startswith 'kea' then @@${ip}:${SYSLOG_PORT}"
+        echo "                     (dnsmasq, FortiGate ve diğerleri: web arayüzü > DHCP kayıtları)"
+    fi
     echo ""
     echo "  ${YELLOW}Komutlar${NC}"
     local cmds=("sudo $SETUP_CMD status" "sudo $SETUP_CMD update" "sudo $SETUP_CMD reconfigure"
-        "journalctl -u $SERVICE -f" "$BIN verify $ARCHIVE_DIR")
-    local descs=("durum" "güncelleme" "ayarları değiştir" "canlı log" "arşivleri doğrula")
+        "journalctl -u $SERVICE -f" "$BIN verify $ARCHIVE_DIR" "sudo $BIN audit-verify $INSTALL_DIR/audit")
+    local descs=("durum" "güncelleme" "ayarları değiştir" "canlı log" "arşivleri doğrula" "denetim kaydını doğrula")
     local width=0 c i
     for c in "${cmds[@]}"; do
         if [ "${#c}" -gt "$width" ]; then width=${#c}; fi
@@ -1269,8 +1647,14 @@ apply_and_start() {
         write_pass_file "$WEB_PASS_NEW"
     fi
     [ -s "$PASS_FILE" ] || die "Web şifre dosyası yok: $PASS_FILE"
+    if [ -n "${SMTP_PASS_NEW:-}" ]; then
+        write_secret_file "$SMTP_PASS_PATH" "$SMTP_PASS_NEW" "SMTP şifresi"
+    elif [ -z "${SMTP_PASS_FILE:-}" ]; then
+        rm -f "$SMTP_PASS_PATH"
+    fi
     apply_tls
     apply_tsa
+    prepare_backup
     write_unit
 
     section "Doğrulama"
@@ -1306,6 +1690,17 @@ confirm_settings() {
     echo "  Web:              $WEB_USER @ ${WEB_PORT}/tcp, HTTPS: $SETUP_WEB_TLS, izinli: ${SETUP_WEB_ALLOWED:-herkes}"
     echo "  İzleme:           ${METRICS_BIND:-tüm ağlar}:${METRICS_PORT}"
     echo "  Zaman damgası:    $TSA_PROVIDER_SEL"
+    if [ "${SYSLOG_PORT:-0}" -gt 0 ]; then
+        echo "  DHCP syslog:      ${SYSLOG_PORT}/udp+tcp, izinli: ${SYSLOG_ALLOWED:-herkes}"
+    else
+        echo "  DHCP syslog:      kapalı"
+    fi
+    echo "  Bildirimler:      $(alert_summary)"
+    if [ -n "${BACKUP_TARGET:-}" ]; then
+        echo "  Yedekleme:        $BACKUP_TARGET, ${BACKUP_INTERVAL_MINUTES} dakikada bir"
+    else
+        echo "  Yedekleme:        kapalı"
+    fi
     echo ""
     ask_yn "Bu ayarlarla devam edilsin mi?" e || die "İptal edildi."
 }
@@ -1550,6 +1945,7 @@ cmd_install() {
     fi
     section "Güvenlik duvarı"
     apply_firewall
+    finish_backup
     print_summary "KURULUM TAMAMLANDI"
 }
 
@@ -1655,6 +2051,7 @@ cmd_reconfigure() {
     install_self
     section "Güvenlik duvarı"
     apply_firewall
+    finish_backup
     print_summary "AYARLAR GÜNCELLENDİ"
 }
 
@@ -1685,7 +2082,7 @@ cmd_status() {
 
     section "Dosyalar"
     if [ -d "$LOG_DIR" ]; then
-        pending="$(find "$LOG_DIR" -name '[0-9][0-9].log' -type f 2>/dev/null | wc -l)"
+        pending="$(find "$LOG_DIR" -path "$LOG_DIR/dhcp" -prune -o -name '[0-9][0-9].log' -type f -print 2>/dev/null | wc -l)"
         # Biri o an yazılan saattir.
         if [ "$pending" -gt 0 ]; then pending=$((pending - 1)); fi
         if [ "$pending" -gt 2 ]; then
@@ -1700,6 +2097,9 @@ cmd_status() {
         ok "Arşiv sayısı: $(find "$ARCHIVE_DIR" -name '*.zip' -type f 2>/dev/null | wc -l)"
     fi
     if [ "${RETENTION_DAYS:-0}" -gt 0 ]; then ok "Saklama süresi: $RETENTION_DAYS gün"; else warn "Saklama süresi: süresiz"; fi
+    if [ "${SYSLOG_PORT:-0}" -gt 0 ]; then ok "DHCP syslog: ${SYSLOG_PORT}/udp+tcp, izinli: ${SYSLOG_ALLOWED:-herkes}"; fi
+    if [ -n "${BACKUP_TARGET:-}" ]; then ok "Yedek hedefi: $BACKUP_TARGET"; fi
+    ok "Bildirimler: $(alert_summary)"
 
     section "Disk"
     du -sh "$LOG_DIR" "$ARCHIVE_DIR" 2>/dev/null | sed 's/^/      /' || true
@@ -1732,7 +2132,7 @@ cmd_uninstall() {
     fi
     section "Kaldırma"
     if [ "$OPT_PURGE" -eq 1 ]; then
-        warn "--purge: loglar ($LOG_DIR), arşivler ($ARCHIVE_DIR), ayarlar ve '$RUN_USER' kullanıcısı SİLİNECEK."
+        warn "--purge: loglar ($LOG_DIR), arşivler ($ARCHIVE_DIR), denetim kaydı, web kullanıcıları, ayarlar ve '$RUN_USER' kullanıcısı SİLİNECEK."
         warn "5651 kapsamındaki kayıtları yasal saklama süresi dolmadan silmek yükümlülük ihlali olabilir."
         if interactive; then
             read -r -p "  Onaylamak için büyük harflerle SIL yazın: " answer <"$TTY" || answer=""
@@ -1755,7 +2155,9 @@ cmd_uninstall() {
 
     if [ "$OPT_PURGE" -eq 1 ]; then
         rm -rf "$CONF_DIR" "$LOG_DIR" "$ARCHIVE_DIR" "$LEGACY_ENV" "$SETUP_CMD"
-        rm -rf "${INSTALL_DIR:?}/zamane" "${INSTALL_DIR:?}/tsa_settings.json" "${INSTALL_DIR:?}/license_cache.json"
+        rm -rf "${INSTALL_DIR:?}/zamane" "${INSTALL_DIR:?}/tsa_settings.json" "${INSTALL_DIR:?}/license_cache.json" \
+            "${INSTALL_DIR:?}/tsa_usage.json" "${INSTALL_DIR:?}/users.json" "${INSTALL_DIR:?}/audit" \
+            "${INSTALL_DIR:?}/backup_known_hosts" "${INSTALL_DIR:?}/backup_ed25519" "${INSTALL_DIR:?}/backup_ed25519.pub"
         rmdir "$INSTALL_DIR" 2>/dev/null || warn "$INSTALL_DIR boş değil; kalan dosyalar silinmedi."
         if id "$RUN_USER" >/dev/null 2>&1; then userdel "$RUN_USER" 2>/dev/null || true; fi
         ok "Veriler, ayarlar ve kullanıcı silindi"

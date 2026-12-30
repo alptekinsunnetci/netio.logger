@@ -5,18 +5,36 @@
 
 import { api } from '../api.js';
 import {
-  h, icon, alertBox, emptyState, toast, copyText, download,
+  h, icon, alertBox, emptyState, toast, copyText, download, badge,
   fmtInt, fmtBytes, fmtLogTime, endpoint,
   serverNowWall, wallToInput, inputToWall, fmtWall, serverOffsetLabel,
 } from '../util.js';
 
-const FILTERS = ['ip', 'port', 'proto', 'src_ip', 'src_port', 'dst_ip', 'dst_port', 'nat_ip', 'nat_port'];
-const ADVANCED = ['src_ip', 'src_port', 'dst_ip', 'dst_port', 'nat_ip', 'nat_port'];
+const FILTERS = ['ip', 'port', 'proto', 'src_ip', 'src_port', 'dst_ip', 'dst_port', 'nat_ip', 'nat_port', 'event'];
+const ADVANCED = ['src_ip', 'src_port', 'dst_ip', 'dst_port', 'nat_ip', 'nat_port', 'event'];
+
+// NAT and firewall events as the collector names them (nat_event column).
+export const EVENTS = {
+  create: ['Oturum açıldı', 'info'],
+  delete: ['Oturum kapandı', ''],
+  alloc: ['Port bloğu atandı', 'info'],
+  dealloc: ['Port bloğu bırakıldı', ''],
+  bind: ['Adres bağlandı', 'info'],
+  unbind: ['Bağlantı kaldırıldı', ''],
+  exhausted: ['Havuz tükendi', 'crit'],
+  quota: ['Kota aşıldı', 'warn'],
+  threshold: ['Eşik aşıldı', 'warn'],
+  denied: ['Reddedildi', 'warn'],
+  alert: ['Uyarı', 'warn'],
+  update: ['Güncelleme', ''],
+};
 const PRESETS = [
   { key: '15m', label: '15 dk', sec: 900 },
   { key: '1h', label: '1 saat', sec: 3600 },
   { key: '6h', label: '6 saat', sec: 6 * 3600 },
   { key: '24h', label: '24 saat', sec: 24 * 3600 },
+  { key: '7d', label: '7 gün', sec: 7 * 24 * 3600 },
+  { key: '30d', label: '30 gün', sec: 30 * 24 * 3600 },
 ];
 const PROTOCOLS = [
   ['', 'Tümü'],
@@ -27,6 +45,19 @@ const PROTOCOLS = [
 ];
 const PAGE_SIZES = [50, 100, 200, 500];
 const MAX_RANGE_SEC = 24 * 3600;
+// A search for one address or a narrow prefix reads only the archived hours
+// whose address index contains it, so it may cover up to 31 days.
+const MAX_INDEXED_RANGE_SEC = 31 * 24 * 3600;
+const IP_FILTERS = ['ip', 'src_ip', 'dst_ip', 'nat_ip'];
+
+// Mirrors viewer.Filter.Narrow: a single address, an IPv4 /24 or narrower,
+// an IPv6 /48 or narrower.
+function narrowIP(v) {
+  const [addr, bits] = String(v || '').trim().split('/');
+  if (!addr) return false;
+  if (bits === undefined) return true;
+  return Number(bits) >= (addr.includes(':') ? 48 : 24);
+}
 
 export function mount(root, params, ctx) {
   const state = { page: 1, size: 100, controller: null, last: null };
@@ -68,6 +99,11 @@ export function mount(root, params, ctx) {
     PROTOCOLS.map(([v, l]) => h('option', { value: v }, l)));
   inputs.proto = protoSelect;
 
+  const eventSelect = h('select', { class: 'select', id: 'f-event', name: 'event' },
+    h('option', { value: '' }, 'Tümü'),
+    Object.entries(EVENTS).map(([v, [l]]) => h('option', { value: v }, `${l} (${v})`)));
+  inputs.event = eventSelect;
+
   const advToggle = h('button', {
     class: 'btn btn-ghost', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'adv-filters',
     onclick: () => setAdvanced(advToggle.getAttribute('aria-expanded') !== 'true'),
@@ -81,11 +117,16 @@ export function mount(root, params, ctx) {
       textField('dst_ip', 'Hedef IP', { placeholder: '198.51.100.7' }),
       textField('dst_port', 'Hedef port', { placeholder: '443', numeric: true }),
       textField('nat_ip', 'NAT IP', { placeholder: '203.0.113.5', hint: 'NAT sonrası adres (kaynak veya hedef)' }),
-      textField('nat_port', 'NAT port', { placeholder: '40001', numeric: true })));
+      textField('nat_port', 'NAT port', { placeholder: '40001', numeric: true, hint: 'CGNAT port bloklarında aralığın içindeki port da eşleşir' }),
+      h('div', { class: 'field' }, h('label', { for: 'f-event', text: 'NAT olayı' }), eventSelect)));
 
   const formError = h('div', { hidden: true });
 
   const exportBtn = h('button', { class: 'btn btn-secondary', type: 'button', onclick: exportCSV }, icon('download'), 'CSV indir');
+  const evidenceBtn = h('button', {
+    class: 'btn btn-secondary', type: 'button', onclick: evidencePackage,
+    title: 'Eşleşen kayıtlar, kaynak arşivlerin kopyaları ve doğrulama raporuyla birlikte ZIP',
+  }, icon('package'), 'Delil paketi');
   const form = h('form', { class: 'search-form', novalidate: true },
     h('div', { class: 'time-row' },
       h('div', { class: 'field' }, h('span', { class: 'field-label', id: 'preset-label', text: 'Hızlı aralık' }),
@@ -104,8 +145,9 @@ export function mount(root, params, ctx) {
       h('button', { class: 'btn btn-ghost', type: 'button', onclick: clearFilters }, 'Filtreleri temizle'),
       h('span', { class: 'spacer' }),
       exportBtn,
+      evidenceBtn,
       h('button', { class: 'btn btn-ghost', type: 'button', onclick: copyLink, title: 'Bu sorgunun bağlantısını kopyala' }, icon('link'), 'Bağlantı')),
-    h('p', { class: 'field-hint', text: `Saatler sunucu saatidir (${serverOffsetLabel()}). Tek sorguda en fazla 24 saat aranabilir.` }));
+    h('p', { class: 'field-hint', text: `Saatler sunucu saatidir (${serverOffsetLabel()}). Tek sorguda en fazla 24 saat aranabilir; bir IP adresi aranırken arşivlerin IP dizini sayesinde aralık 31 güne kadar çıkabilir.` }));
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -169,7 +211,10 @@ export function mount(root, params, ctx) {
       if (name === 'proto' && v && ![...protoSelect.options].some((o) => o.value === v.toLowerCase())) {
         protoSelect.append(h('option', { value: v }, v.toUpperCase()));
       }
-      inputs[name].value = name === 'proto' ? v.toLowerCase() : v;
+      if (name === 'event' && v && ![...eventSelect.options].some((o) => o.value === v.toLowerCase())) {
+        eventSelect.append(h('option', { value: v.toLowerCase() }, v));
+      }
+      inputs[name].value = name === 'proto' || name === 'event' ? v.toLowerCase() : v;
     }
     state.page = Math.max(1, parseInt(p.get('page'), 10) || 1);
     const size = parseInt(p.get('size'), 10);
@@ -205,8 +250,11 @@ export function mount(root, params, ctx) {
     } else if (to < from) {
       msg = 'Bitiş zamanı başlangıçtan önce olamaz.';
       inputs.to.setAttribute('aria-invalid', 'true');
-    } else if ((to - from) / 1000 > MAX_RANGE_SEC) {
-      msg = 'Zaman aralığı en fazla 24 saat olabilir. Daha uzun dönemler için CSV dışa aktarmayı gün gün yapın.';
+    } else if ((to - from) / 1000 > MAX_INDEXED_RANGE_SEC) {
+      msg = 'Zaman aralığı en fazla 31 gün olabilir.';
+      inputs.to.setAttribute('aria-invalid', 'true');
+    } else if ((to - from) / 1000 > MAX_RANGE_SEC && !IP_FILTERS.some((n) => narrowIP(inputs[n].value))) {
+      msg = '24 saatten uzun aralıklar yalnızca bir IP adresi (veya /24’ten, IPv6’da /48’den dar bir ağ) aranırken kullanılabilir. Bir IP girin ya da aralığı kısaltın.';
       inputs.to.setAttribute('aria-invalid', 'true');
     }
     formError.replaceChildren(msg ? alertBox('error', null, msg) : '');
@@ -275,6 +323,21 @@ export function mount(root, params, ctx) {
     }
   }
 
+  async function evidencePackage() {
+    if (!validate()) return;
+    const qs = searchParams();
+    evidenceBtn.disabled = true;
+    try {
+      await api('/api/session');
+      download(`/api/evidence?${qs}`);
+      toast('Delil paketi hazırlanıyor: kaynak arşivler doğrulanıp pakete ekleniyor, indirme birazdan başlar.', 'info', 7000);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      evidenceBtn.disabled = false;
+    }
+  }
+
   async function copyLink() {
     if (!validate()) return;
     const url = `${location.origin}/#/search?${searchParams()}`;
@@ -305,10 +368,43 @@ export function mount(root, params, ctx) {
     return h('td', {}, h('button', { class: 'ip-btn', type: 'button', title: `${ip} adresiyle filtrele`, onclick: () => filterByIP(ip) }, ip));
   }
 
-  function natCell(ip, port) {
+  function natCell(ip, port, block) {
     if (!ip) return h('td', { class: 'faint', text: '—' });
-    return h('td', {}, h('button', { class: 'ip-btn', type: 'button', title: `${ip} adresiyle filtrele`, onclick: () => filterByIP(ip) }, endpoint(ip, port)));
+    const label = block ? `${endpoint(ip)} · ${block}` : endpoint(ip, port);
+    return h('td', { class: 'nowrap' }, h('button', { class: 'ip-btn', type: 'button', title: `${ip} adresiyle filtrele`, onclick: () => filterByIP(ip) }, label));
   }
+
+  function eventCell(name) {
+    if (!name) return h('td', { class: 'faint', text: '—' });
+    const [label, kind] = EVENTS[name] || [name, ''];
+    return h('td', { class: 'nowrap', title: name }, badge(kind, label));
+  }
+
+  // The device that held the inside (source) address, from the DHCP logs,
+  // looked up on request.
+  function dhcpCell(r) {
+    const cell = h('td', { class: 'nowrap small' });
+    const btn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', title: `${r.src_ip} adresini o anda hangi cihazın kullandığını DHCP kayıtlarında ara` }, 'Bul');
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const res = await api(`/api/dhcp/at?${new URLSearchParams({ ip: r.src_ip, time: r.time.replace(' ', 'T') })}`);
+        const l = res.lease;
+        if (!l) cell.replaceChildren(h('span', { class: 'faint', text: 'DHCP kaydı yok' }));
+        else if (l.event !== 'lease') cell.replaceChildren(h('span', { class: 'faint', title: `${l.time} ${l.mac}`, text: `kiralık değil (${l.event})` }));
+        else cell.replaceChildren(h('span', { class: 'mono', title: `${l.time} tarihli kiralama, sunucu ${l.source}`, text: [l.mac, l.hostname].filter(Boolean).join(' · ') }));
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'error');
+      }
+    });
+    cell.append(btn);
+    return cell;
+  }
+
+  const deviceTimeCell = (s) => (s
+    ? h('td', { class: 'mono nowrap small', text: fmtDeviceTime(s) })
+    : h('td', { class: 'faint', text: '—' }));
 
   function render(data) {
     const from = inputToWall(data.from);
@@ -316,30 +412,39 @@ export function mount(root, params, ctx) {
     const parts = [
       h('span', {}, h('strong', { text: fmtInt(data.total) }), ' kayıt'),
       h('span', { text: from && to ? `${fmtWall(from)} – ${fmtWall(to)}` : '' }),
-      h('span', { text: `${fmtInt(data.files_read)} dosya okundu${data.files_missing ? `, ${fmtInt(data.files_missing)} saat için dosya yok` : ''}` }),
+      h('span', { text: `${fmtInt(data.files_read)} dosya okundu${data.files_skipped ? `, ${fmtInt(data.files_skipped)} saat dizinden atlandı` : ''}${data.files_missing ? `, ${fmtInt(data.files_missing)} saat için dosya yok` : ''}` }),
       h('span', { class: 'faint', text: `${fmtInt(data.elapsed_ms)} ms` }),
     ];
     summary.replaceChildren(...parts);
 
     if (!data.records.length) {
       pager.hidden = true;
-      body.replaceChildren(data.files_read === 0
+      body.replaceChildren(data.files_read === 0 && !data.files_skipped
         ? emptyState('file', 'Bu aralıkta log dosyası yok', 'Seçilen saatler için ne log dosyası ne de arşiv bulundu. Exporter o saatlerde veri göndermemiş ya da dosyalar saklama süresi dolduğu için silinmiş olabilir.')
         : emptyState('search', 'Eşleşen kayıt yok', 'Zaman aralığını genişletmeyi veya filtreleri gevşetmeyi deneyin.'));
       return;
     }
 
+    // Event and device time columns appear only when the page has them:
+    // most exporters report neither.
+    const showEvents = data.records.some((r) => r.nat_event);
+    const showDevice = data.records.some((r) => r.flow_start || r.flow_end);
+    const showDHCP = !!ctx.session?.dhcp;
     const rows = data.records.map((r) => h('tr', {},
       h('td', { class: 'mono nowrap', text: fmtLogTime(r.time) }),
       ipCell(r.src_ip),
       h('td', { class: 'num mono', text: String(r.src_port) }),
       ipCell(r.dst_ip),
-      h('td', { class: 'num mono', text: String(r.dst_port) }),
+      r.dst_ip ? h('td', { class: 'num mono', text: String(r.dst_port) }) : h('td', { class: 'faint num', text: '—' }),
       h('td', {}, h('span', { class: 'proto', text: r.proto })),
       h('td', { class: 'num nowrap', title: `${fmtInt(r.bytes)} bayt`, text: fmtBytes(r.bytes) }),
       h('td', { class: 'num', text: fmtInt(r.packets) }),
-      natCell(r.nat_src_ip, r.nat_src_port),
-      natCell(r.nat_dst_ip, r.nat_dst_port)));
+      natCell(r.nat_src_ip, r.nat_src_port, r.nat_port_start != null ? `${r.nat_port_start}–${r.nat_port_end}` : ''),
+      natCell(r.nat_dst_ip, r.nat_dst_port),
+      showEvents ? eventCell(r.nat_event) : null,
+      showDevice ? deviceTimeCell(r.flow_start) : null,
+      showDevice ? deviceTimeCell(r.flow_end) : null,
+      showDHCP ? dhcpCell(r) : null));
 
     body.replaceChildren(h('div', { class: 'table-wrap tall' },
       h('table', { class: 'table' },
@@ -353,8 +458,12 @@ export function mount(root, params, ctx) {
           h('th', { scope: 'col', text: 'Protokol' }),
           h('th', { scope: 'col', class: 'num', text: 'Boyut' }),
           h('th', { scope: 'col', class: 'num', text: 'Paket' }),
-          h('th', { scope: 'col', title: 'NAT sonrası kaynak adresi ve portu', text: 'NAT kaynak' }),
-          h('th', { scope: 'col', title: 'NAT sonrası hedef adresi ve portu', text: 'NAT hedef' }))),
+          h('th', { scope: 'col', title: 'NAT sonrası kaynak adresi ve portu (CGNAT’ta atanan port bloğu)', text: 'NAT kaynak' }),
+          h('th', { scope: 'col', title: 'NAT sonrası hedef adresi ve portu', text: 'NAT hedef' }),
+          showEvents ? h('th', { scope: 'col', title: 'Cihazın bildirdiği NAT veya güvenlik duvarı olayı', text: 'Olay' }) : null,
+          showDevice ? h('th', { scope: 'col', title: 'Akışın cihaz saatine göre başladığı an', text: 'Cihaz başlangıç' }) : null,
+          showDevice ? h('th', { scope: 'col', title: 'Akışın cihaz saatine göre bittiği an', text: 'Cihaz bitiş' }) : null,
+          showDHCP ? h('th', { scope: 'col', title: 'Kaynak IP’yi o anda kullanan cihaz (DHCP kaydından MAC adresi ve cihaz adı)', text: 'Cihaz (DHCP)' }) : null)),
         h('tbody', {}, rows))));
     renderPager(data);
   }
@@ -412,6 +521,13 @@ export function mount(root, params, ctx) {
       state.controller?.abort();
     },
   };
+}
+
+// "2026-03-06 07:00:05.120" → "06.03.2026 07:00:05.120" (device times keep
+// their milliseconds).
+function fmtDeviceTime(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (.+)$/.exec(s);
+  return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}` : s;
 }
 
 // "2026-03-06 07:00" / "2026-03-06T07:00:05" → "2026-03-06T07:00:05".

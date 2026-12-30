@@ -67,6 +67,30 @@ const (
 	ieNSELXlateDstIPv4 = 40002
 	ieNSELXlateSrcPort = 40003
 	ieNSELXlateDstPort = 40004
+	ieNSELFwEvent      = 40005 // NF_F_FW_EVENT of older ASA releases
+
+	// NAT and firewall events, CGNAT port block allocation (RFC 8158).
+	ieNATEvent       = 230
+	ieFirewallEvent  = 233
+	iePortRangeStart = 361
+	iePortRangeEnd   = 362
+	iePortRangeCount = 364
+
+	// Flow and observation times reported by the exporter.
+	ieLastSwitched     = 21  // flowEndSysUpTime, milliseconds
+	ieFirstSwitched    = 22  // flowStartSysUpTime, milliseconds
+	ieFlowStartSeconds = 150 // flowStartSeconds .. flowEndNanoseconds
+	ieFlowEndNanos     = 157
+	ieFlowStartDelta   = 158 // flowStartDeltaMicroseconds
+	ieFlowEndDelta     = 159 // flowEndDeltaMicroseconds
+	ieSystemInitTime   = 160 // systemInitTimeMilliseconds
+	ieObservationSecs  = 322 // observationTimeSeconds .. observationTimeNanoseconds
+	ieObservationNanos = 325
+)
+
+const (
+	ntpEpochOffset      = 2208988800 // seconds from 1900-01-01 to 1970-01-01
+	maxDeviceClockDrift = 400 * 24 * time.Hour
 )
 
 type packet struct {
@@ -216,7 +240,7 @@ func (c *Collector) readLoop() {
 		}
 		p := packet{data: append([]byte(nil), buf[:n]...), from: from, at: now, exp: exp}
 		select {
-		case c.queues[c.shard(from.Addr())] <- p:
+		case c.queues[c.shard(from.Addr(), domainOf(p.data))] <- p:
 		default:
 			metrics.PacketsDropped.WithLabelValues("queue_full").Inc()
 			c.queueFull.Add(1)
@@ -224,14 +248,32 @@ func (c *Collector) readLoop() {
 	}
 }
 
-func (c *Collector) shard(a netip.Addr) int {
+// shard picks the worker for a packet. Templates are scoped to the exporter
+// address and the NetFlow v9 source ID or IPFIX observation domain, so the
+// packets of one scope must stay in order on one worker; different scopes of
+// one exporter (e.g. the line cards or NAT instances of a CGNAT router) are
+// spread over the workers.
+func (c *Collector) shard(a netip.Addr, domain uint32) int {
 	if len(c.queues) == 1 {
 		return 0
 	}
 	h := fnv.New32a()
 	b := a.As16()
 	h.Write(b[:])
+	h.Write(binary.BigEndian.AppendUint32(nil, domain))
 	return int(h.Sum32() % uint32(len(c.queues)))
+}
+
+// domainOf returns the NetFlow v9 source ID or the IPFIX observation domain
+// of a packet, 0 for other packets.
+func domainOf(data []byte) uint32 {
+	switch {
+	case len(data) >= 20 && data[0] == 0 && data[1] == 9:
+		return binary.BigEndian.Uint32(data[16:20])
+	case len(data) >= 16 && data[0] == 0 && data[1] == 10:
+		return binary.BigEndian.Uint32(data[12:16])
+	}
+	return 0
 }
 
 func (c *Collector) statsLoop() {
@@ -378,6 +420,24 @@ func (p *packet) seen(version uint32) {
 	}
 }
 
+// exportClock is the time information of a packet header, used to turn
+// relative flow times into absolute ones.
+type exportClock struct {
+	export   time.Time // export time reported by the exporter; zero if none
+	sysUp    uint32    // exporter uptime in milliseconds (NetFlow v5 and v9)
+	hasSysUp bool
+}
+
+// at converts a flowStartSysUpTime / flowEndSysUpTime value (milliseconds
+// of uptime) into an absolute time. The uptime counter wraps after 49.7
+// days; the signed difference handles a flow that started before the wrap.
+func (c exportClock) at(uptime uint32) time.Time {
+	if !c.hasSysUp || c.export.IsZero() {
+		return time.Time{}
+	}
+	return c.export.Add(-time.Duration(int32(c.sysUp-uptime)) * time.Millisecond)
+}
+
 // flowBuilder collects the fields of one data record.
 type flowBuilder struct {
 	r                        models.FlowRecord
@@ -387,6 +447,20 @@ type flowBuilder struct {
 	natSrc, natDst               netip.Addr
 	natSrcPort, natDstPort       uint16
 	hasNatSrcPort, hasNatDstPort bool
+
+	natEvent, fwEvent         uint8
+	portStart, portEnd, ports uint16
+	hasPortStart, hasPortEnd  bool
+
+	// Device times: absolute ones (flowStart*/flowEnd*), uptime based ones
+	// (FIRST_SWITCHED / LAST_SWITCHED), deltas to the export time, and the
+	// observation time of an event.
+	start, end, observed       time.Time
+	startUp, endUp             uint32
+	hasStartUp, hasEndUp       bool
+	startDelta, endDelta       uint32
+	hasStartDelta, hasEndDelta bool
+	systemInit                 time.Time
 }
 
 func (b *flowBuilder) set(ie uint16, v []byte) {
@@ -423,7 +497,168 @@ func (b *flowBuilder) set(ie uint16, v []byte) {
 		b.natSrcPort, b.hasNatSrcPort = uint16(beUint(v)), true
 	case iePostNAPTDstPort, ieNSELXlateDstPort:
 		b.natDstPort, b.hasNatDstPort = uint16(beUint(v)), true
+	case ieNATEvent:
+		b.natEvent = uint8(beUint(v))
+	case ieFirewallEvent, ieNSELFwEvent:
+		b.fwEvent = uint8(beUint(v))
+	case iePortRangeStart:
+		b.portStart, b.hasPortStart = uint16(beUint(v)), true
+	case iePortRangeEnd:
+		b.portEnd, b.hasPortEnd = uint16(beUint(v)), true
+	case iePortRangeCount:
+		b.ports = uint16(min(beUint(v), 65535))
+	case ieFirstSwitched:
+		b.startUp, b.hasStartUp = uint32(beUint(v)), true
+	case ieLastSwitched:
+		b.endUp, b.hasEndUp = uint32(beUint(v)), true
+	case ieFlowStartDelta:
+		b.startDelta, b.hasStartDelta = uint32(beUint(v)), true
+	case ieFlowEndDelta:
+		b.endDelta, b.hasEndDelta = uint32(beUint(v)), true
+	case ieSystemInitTime:
+		b.systemInit = timeFromMillis(beUint(v))
+	default:
+		switch {
+		case ie >= ieFlowStartSeconds && ie <= ieFlowEndNanos:
+			// 150/151 seconds, 152/153 milliseconds, 154/155 microseconds and
+			// 156/157 nanoseconds; even numbers are the start.
+			t := absTime((ie-ieFlowStartSeconds)/2, v)
+			if (ie-ieFlowStartSeconds)%2 == 0 {
+				b.start = t
+			} else {
+				b.end = t
+			}
+		case ie >= ieObservationSecs && ie <= ieObservationNanos:
+			b.observed = absTime(ie-ieObservationSecs, v)
+		}
 	}
+}
+
+// absTime decodes an absolute time element: unit 0 is dateTimeSeconds, 1
+// dateTimeMilliseconds, 2 and 3 dateTimeMicroseconds and dateTimeNanoseconds
+// (both in NTP format).
+func absTime(unit uint16, v []byte) time.Time {
+	switch unit {
+	case 0:
+		if s := beUint(v); s != 0 {
+			return time.Unix(int64(s), 0)
+		}
+	case 1:
+		return timeFromMillis(beUint(v))
+	case 2, 3:
+		if len(v) == 8 {
+			sec := int64(binary.BigEndian.Uint32(v)) - ntpEpochOffset
+			frac := uint64(binary.BigEndian.Uint32(v[4:]))
+			if sec > 0 {
+				return time.Unix(sec, int64(frac*1e9>>32))
+			}
+		}
+	}
+	return time.Time{}
+}
+
+func timeFromMillis(ms uint64) time.Time {
+	if ms == 0 || ms > 1<<62 {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(ms))
+}
+
+// natEventNames maps the IANA natEvent values (RFC 8158) to event names.
+var natEventNames = [...]string{
+	1: models.EventCreate, 2: models.EventDelete, 3: models.EventExhausted,
+	4: models.EventCreate, 5: models.EventDelete, // NAT44 session
+	6: models.EventCreate, 7: models.EventDelete, // NAT64 session
+	8: models.EventBind, 9: models.EventUnbind, // NAT44 BIB
+	10: models.EventBind, 11: models.EventUnbind, // NAT64 BIB
+	12: models.EventExhausted, 13: models.EventQuota,
+	14: models.EventBind, 15: models.EventUnbind, // address binding
+	16: models.EventAlloc, 17: models.EventDealloc, // port block
+	18: models.EventThreshold,
+}
+
+// fwEventNames maps the IANA firewallEvent / NSEL NF_F_FW_EVENT values.
+var fwEventNames = [...]string{
+	1: models.EventCreate, 2: models.EventDelete, 3: models.EventDenied,
+	4: models.EventAlert, 5: models.EventUpdate,
+}
+
+func eventName(natEvent, fwEvent uint8) string {
+	switch {
+	case natEvent != 0 && int(natEvent) < len(natEventNames):
+		return natEventNames[natEvent]
+	case natEvent != 0:
+		return fmt.Sprintf("nat:%d", natEvent)
+	case fwEvent != 0 && int(fwEvent) < len(fwEventNames):
+		return fwEventNames[fwEvent]
+	case fwEvent != 0:
+		return fmt.Sprintf("fw:%d", fwEvent)
+	}
+	return ""
+}
+
+// deviceTimes resolves the flow start and end times reported by the
+// exporter. An event without flow times is dated by its observation time:
+// as the end of a deleted session or released port block, otherwise as the
+// start.
+func (b *flowBuilder) deviceTimes(clk exportClock, at time.Time) (start, end time.Time) {
+	start, end = b.start, b.end
+	if start.IsZero() && b.hasStartDelta && !clk.export.IsZero() {
+		start = clk.export.Add(-time.Duration(b.startDelta) * time.Microsecond)
+	}
+	if end.IsZero() && b.hasEndDelta && !clk.export.IsZero() {
+		end = clk.export.Add(-time.Duration(b.endDelta) * time.Microsecond)
+	}
+	// FIRST_SWITCHED / LAST_SWITCHED count the uptime in NetFlow v5 and v9;
+	// in IPFIX they are relative to systemInitTimeMilliseconds.
+	switch {
+	case !b.systemInit.IsZero():
+		if start.IsZero() && b.hasStartUp {
+			start = b.systemInit.Add(time.Duration(b.startUp) * time.Millisecond)
+		}
+		if end.IsZero() && b.hasEndUp {
+			end = b.systemInit.Add(time.Duration(b.endUp) * time.Millisecond)
+		}
+	case clk.hasSysUp:
+		if start.IsZero() && b.hasStartUp {
+			start = clk.at(b.startUp)
+		}
+		if end.IsZero() && b.hasEndUp {
+			end = clk.at(b.endUp)
+		}
+	}
+	if start.IsZero() && end.IsZero() && !b.observed.IsZero() {
+		switch b.r.NatEvent {
+		case models.EventDelete, models.EventDealloc, models.EventUnbind:
+			end = b.observed
+		default:
+			start = b.observed
+		}
+	}
+	return plausible(start, at), plausible(end, at)
+}
+
+// plausible drops device times that are obviously wrong (an unset clock,
+// a zero field), keeping those of a device whose clock is merely off.
+func plausible(t, at time.Time) time.Time {
+	if t.IsZero() || t.Unix() <= 0 || t.Sub(at).Abs() > maxDeviceClockDrift {
+		return time.Time{}
+	}
+	return t
+}
+
+// portRange returns the allocated port block, or zeros.
+func (b *flowBuilder) portRange() (uint16, uint16) {
+	if !b.hasPortStart || (b.portStart == 0 && b.portEnd == 0) {
+		return 0, 0
+	}
+	switch {
+	case b.hasPortEnd && b.portEnd >= b.portStart:
+		return b.portStart, b.portEnd
+	case b.ports > 0:
+		return b.portStart, uint16(min(uint32(b.portStart)+uint32(b.ports)-1, 65535))
+	}
+	return b.portStart, b.portStart
 }
 
 // setAddr stores an address field. Templates that carry both the IPv4 and
@@ -438,7 +673,7 @@ func setAddr(dst *netip.Addr, v []byte) {
 }
 
 // emit validates the record and passes it to the sink.
-func (d *decoder) emit(b *flowBuilder, p *packet) bool {
+func (d *decoder) emit(b *flowBuilder, p *packet, clk exportClock) bool {
 	r := &b.r
 	if r.Bytes == 0 && r.Packets == 0 {
 		r.Bytes, r.Packets = b.totalBytes, b.totalPackets
@@ -446,7 +681,21 @@ func (d *decoder) emit(b *flowBuilder, p *packet) bool {
 	if r.Bytes == 0 && r.Packets == 0 {
 		r.Bytes, r.Packets = b.biBytes, b.biPackets
 	}
-	if !loggable(r.SrcIP) || !loggable(r.DstIP) || r.SrcIP.Is4() != r.DstIP.Is4() {
+	r.NatEvent = eventName(b.natEvent, b.fwEvent)
+	r.PortStart, r.PortEnd = b.portRange()
+	natEvent := b.natEvent != 0 || r.PortStart != 0
+	if !loggable(r.SrcIP) {
+		metrics.RecordsDropped.WithLabelValues("invalid_address").Inc()
+		return false
+	}
+	if !r.DstIP.IsValid() || r.DstIP.IsUnspecified() {
+		// NAT bindings and CGNAT port block allocations have no destination.
+		if !natEvent && !loggable(b.natSrc) {
+			metrics.RecordsDropped.WithLabelValues("invalid_address").Inc()
+			return false
+		}
+		r.DstIP, r.DstPort = netip.Addr{}, 0
+	} else if !loggable(r.DstIP) || r.SrcIP.Is4() != r.DstIP.Is4() {
 		metrics.RecordsDropped.WithLabelValues("invalid_address").Inc()
 		return false
 	}
@@ -457,13 +706,18 @@ func (d *decoder) emit(b *flowBuilder, p *packet) bool {
 	r.NatSrcIP, r.NatSrcPort = natEndpoint(r.SrcIP, r.SrcPort, b.natSrc, b.natSrcPort, b.hasNatSrcPort)
 	r.NatDstIP, r.NatDstPort = natEndpoint(r.DstIP, r.DstPort, b.natDst, b.natDstPort, b.hasNatDstPort)
 	// Records without counters are dropped, except NAT events (Cisco IOS NAT
-	// logging, ASA NSEL flow creation): they carry no counters, but the
-	// translation is exactly what has to be logged.
-	if r.Bytes == 0 && r.Packets == 0 && !r.NatSrcIP.IsValid() && !r.NatDstIP.IsValid() {
+	// logging, ASA NSEL flow creation, CGNAT port blocks): they carry no
+	// counters, but the translation is exactly what has to be logged.
+	if r.Bytes == 0 && r.Packets == 0 && !r.NatSrcIP.IsValid() && !r.NatDstIP.IsValid() && !natEvent {
 		metrics.RecordsDropped.WithLabelValues("empty_flow").Inc()
 		return false
 	}
+	if !r.DstIP.IsValid() && !r.NatSrcIP.IsValid() && !natEvent {
+		metrics.RecordsDropped.WithLabelValues("invalid_address").Inc()
+		return false
+	}
 	r.Time = p.at
+	r.FlowStart, r.FlowEnd = b.deviceTimes(clk, p.at)
 	d.c.sink(*r)
 	metrics.FlowsLogged.Inc()
 	d.c.flows.Add(1)
@@ -503,6 +757,10 @@ func natEndpoint(pre netip.Addr, prePort uint16, post netip.Addr, postPort uint1
 }
 
 func (d *decoder) handleV5(pk *netflow5.Packet, p packet) {
+	clk := exportClock{sysUp: uint32(pk.Header.SysUptime / time.Millisecond), hasSysUp: true}
+	if pk.Header.Unix.Unix() > 0 {
+		clk.export = pk.Header.Unix
+	}
 	for _, fr := range pk.Records {
 		b := flowBuilder{r: models.FlowRecord{
 			SrcPort:  fr.SrcPort,
@@ -513,11 +771,18 @@ func (d *decoder) handleV5(pk *netflow5.Packet, p packet) {
 		}}
 		setAddr(&b.r.SrcIP, fr.SrcAddr.To4())
 		setAddr(&b.r.DstIP, fr.DstAddr.To4())
-		d.emit(&b, &p)
+		if fr.First != 0 || fr.Last != 0 {
+			b.startUp, b.endUp, b.hasStartUp, b.hasEndUp = fr.First, fr.Last, true, true
+		}
+		d.emit(&b, &p, clk)
 	}
 }
 
 func (d *decoder) handleV9(pk *netflow9.Packet, p packet) {
+	clk := exportClock{sysUp: pk.Header.SysUpTime, hasSysUp: true}
+	if pk.Header.UnixSecs != 0 {
+		clk.export = time.Unix(int64(pk.Header.UnixSecs), 0)
+	}
 	for _, ds := range pk.DataFlowSets {
 		for _, dr := range ds.Records {
 			var b flowBuilder
@@ -525,12 +790,16 @@ func (d *decoder) handleV9(pk *netflow9.Packet, p packet) {
 				f := &dr.Fields[i]
 				b.set(f.Type, f.Bytes)
 			}
-			d.emit(&b, &p)
+			d.emit(&b, &p, clk)
 		}
 	}
 }
 
 func (d *decoder) handleIPFIX(m *ipfix.Message, p packet) {
+	var clk exportClock
+	if m.Header.ExportTime != 0 {
+		clk.export = time.Unix(int64(m.Header.ExportTime), 0)
+	}
 	for _, ds := range m.DataSets {
 		for _, dr := range ds.Records {
 			var b flowBuilder
@@ -543,7 +812,7 @@ func (d *decoder) handleIPFIX(m *ipfix.Message, p packet) {
 				}
 				b.set(f.Translated.InformationElementID, f.Bytes)
 			}
-			d.emit(&b, &p)
+			d.emit(&b, &p, clk)
 		}
 	}
 }

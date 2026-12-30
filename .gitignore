@@ -13,6 +13,10 @@
 /test_archive_extract/
 /test_zamane_tmp/
 tsa_settings.json
+tsa_usage.json
+/users.json
+/audit/
+*.zip.idx
 *.log
 *.log.meta
 *.log.tsq
@@ -25,6 +29,10 @@ tsa_settings.json
 *.pem
 license_cache.json
 .env
+backup_ed25519*
+backup_known_hosts
+smtp_pass
+web_pass
 
 # Üçüncü taraf istemciler (ör. Kamu SM Zamane / TSS istemcisi)
 *.jar

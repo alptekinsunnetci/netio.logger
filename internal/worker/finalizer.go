@@ -40,6 +40,9 @@ type Finalizer struct {
 	ArchiveDir    string
 	SystemID      string
 	SweepInterval time.Duration
+	// IndexColumns are the address columns indexed for every archive (see
+	// package index); nil writes no index.
+	IndexColumns []int
 
 	// InUse reports files the writer still owns. Required.
 	InUse func(path string) bool
@@ -203,7 +206,7 @@ func (f *Finalizer) process(ctx context.Context, path string) {
 		})
 	}
 
-	if err := ArchiveHour(path, f.ArchiveDir, f.SystemID); err != nil {
+	if err := ArchiveHourIndexed(path, f.ArchiveDir, f.SystemID, f.IndexColumns); err != nil {
 		metrics.Archives.WithLabelValues("failure").Inc()
 		log.Printf("ERROR: archiving %s failed: %v", path, err)
 		f.update(func(s *FinalizerStatus) {

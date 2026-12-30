@@ -8,10 +8,16 @@ import { h, hydrateIcons, icon, setServerClock, toast, alertBox, spinner } from 
 
 const ROUTES = {
   search: { title: 'Kayıt arama', load: () => import('./pages/search.js') },
+  who: { title: 'Kim kullanıyordu?', load: () => import('./pages/who.js') },
+  dhcp: { title: 'DHCP kayıtları', dhcp: true, load: () => import('./pages/dhcp.js') },
   archive: { title: 'Arşiv', load: () => import('./pages/archive.js') },
   status: { title: 'Sistem durumu', load: () => import('./pages/status.js') },
   settings: { title: 'Ayarlar', load: () => import('./pages/settings.js') },
+  users: { title: 'Kullanıcılar', admin: true, load: () => import('./pages/users.js') },
+  audit: { title: 'Denetim kaydı', admin: true, load: () => import('./pages/audit.js') },
 };
+
+const isAdmin = () => ctx.session?.role === 'admin';
 
 const ctx = {
   session: null,
@@ -40,7 +46,8 @@ function parseHash() {
 async function route() {
   if (location.hash === lastHash) return;
   let { name, params } = parseHash();
-  if (!ROUTES[name]) {
+  const r = ROUTES[name];
+  if (!r || (r.admin && !isAdmin()) || (r.dhcp && !ctx.session?.dhcp)) {
     name = 'search';
     history.replaceState(null, '', '#/search');
   }
@@ -191,8 +198,11 @@ async function start() {
   document.getElementById('footer-version').textContent = session.version;
   document.getElementById('user-name').textContent = session.user;
   document.getElementById('user-avatar').textContent = (session.user || '?').slice(0, 1);
+  const role = session.role === 'admin' ? 'yönetici' : 'operatör';
   document.getElementById('user-chip').title =
-    session.method === 'basic' ? `${session.user} (Basic kimlik doğrulama)` : `${session.user} (oturum)`;
+    session.method === 'basic' ? `${session.user}, ${role} (Basic kimlik doğrulama)` : `${session.user}, ${role} (oturum)`;
+  for (const el of document.querySelectorAll('[data-admin]')) el.hidden = !isAdmin();
+  for (const el of document.querySelectorAll('[data-dhcp]')) el.hidden = !session.dhcp;
 
   window.addEventListener('hashchange', route);
   window.addEventListener('popstate', route);

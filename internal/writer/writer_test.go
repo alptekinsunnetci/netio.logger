@@ -98,7 +98,7 @@ func TestWriteRotateAndChain(t *testing.T) {
 		t.Fatalf("closed = %v, want only %s (stop must not finalize the open hour)", *closed, p10)
 	}
 	data, _ := os.ReadFile(p10)
-	if !strings.HasPrefix(string(data), models.CSVHeader+"\n2026-01-01 10:00:00,10.0.0.1,1000,1.1.1.1,53,UDP,100,1,,,,\n") {
+	if !strings.HasPrefix(string(data), models.CSVHeader+"\n2026-01-01 10:00:00,10.0.0.1,1000,1.1.1.1,53,UDP,100,1,,,,,,,,,\n") {
 		t.Fatalf("unexpected content:\n%s", data)
 	}
 }

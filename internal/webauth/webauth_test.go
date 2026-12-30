@@ -368,7 +368,7 @@ func TestFailureTableBounded(t *testing.T) {
 	if len(a.failures) > maxTracked {
 		t.Fatalf("table has %d entries", len(a.failures))
 	}
-	if _, wait, _ := a.check("192.0.2.10", "admin", "s3cret"); wait <= 0 {
+	if _, _, _, wait, _ := a.check("192.0.2.10", "admin", "s3cret"); wait <= 0 {
 		t.Fatal("lockout lifted by the flood")
 	}
 }

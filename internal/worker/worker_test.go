@@ -7,12 +7,15 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/alptekinsunnetci/netio.logger/internal/index"
 )
 
 func writeHour(t *testing.T, logDir, rel, content string, sidecars ...string) string {
@@ -75,6 +78,33 @@ func TestArchiveHour(t *testing.T) {
 	}
 	if got := zipNames(t, filepath.Join(archDir, "2026", "02", "22", "sys_2026022212_2.zip")); len(got) != 2 {
 		t.Fatalf("second archive contains %v", got)
+	}
+}
+
+func TestArchiveHourIndexed(t *testing.T) {
+	root := t.TempDir()
+	logDir, archDir := filepath.Join(root, "logs"), filepath.Join(root, "archive")
+	content := "time,src_ip,src_port,dst_ip,dst_port,proto,bytes,packets\n2026-02-22 14:00:00,10.0.0.1,1,198.51.100.1,2,TCP,1,1\n"
+	path := writeHour(t, logDir, "2026/02/22/14.log", content, ".meta")
+	if err := ArchiveHourIndexed(path, archDir, "sys", index.FlowColumns); err != nil {
+		t.Fatal(err)
+	}
+	zipPath := filepath.Join(archDir, "2026", "02", "22", "sys_2026022214.zip")
+	ix, err := index.Load(zipPath)
+	if err != nil || !ix.Contains(netip.MustParsePrefix("198.51.100.1/32")) || ix.Contains(netip.MustParsePrefix("10.0.0.2/32")) {
+		t.Fatalf("index: %v", err)
+	}
+	if got := zipNames(t, zipPath); len(got) != 2 {
+		t.Fatalf("the index must not be inside the archive: %v", got)
+	}
+
+	// Retention deletes the index with its archive.
+	r := &Retention{ArchiveDir: archDir, Days: 1, Now: func() time.Time { return time.Date(2026, 3, 1, 0, 0, 0, 0, time.Local) }}
+	if n, err := r.Prune(); n != 1 || err != nil {
+		t.Fatalf("prune: %d %v", n, err)
+	}
+	if _, err := os.Stat(index.Path(zipPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("index left behind")
 	}
 }
 

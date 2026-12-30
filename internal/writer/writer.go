@@ -1,9 +1,11 @@
 // Copyright 2026 Alptekin Sünnetci
 // SPDX-License-Identifier: Apache-2.0
 
-// Package writer writes flow records to hourly CSV files
+// Package writer writes records to hourly CSV files
 // (<logDir>/YYYY/MM/DD/HH.log), maintains the hash chain across files and
-// writes the .meta sidecar when an hour is closed.
+// writes the .meta sidecar when an hour is closed. Flow records and DHCP
+// lease records are written by separate writers into separate directories,
+// each with its own chain.
 package writer
 
 import (
@@ -43,12 +45,22 @@ type state struct {
 	Updated  int64  `json:"updated"`
 }
 
-// LogWriter serialises flow records into hourly files. All file handling
-// happens on a single goroutine; Write only enqueues.
-type LogWriter struct {
+// Record is a record type a Writer writes: P is *R and writes one CSV line.
+type Record[R any] interface {
+	*R
+	AppendCSV(b []byte) []byte
+}
+
+// LogWriter writes flow records.
+type LogWriter = Writer[models.FlowRecord, *models.FlowRecord]
+
+// Writer serialises records into hourly files. All file handling happens on
+// a single goroutine; Write only enqueues.
+type Writer[R any, P Record[R]] struct {
 	logDir   string
 	systemID string
-	records  chan models.FlowRecord
+	header   string
+	records  chan R
 	now      func() time.Time
 
 	// OnClosed is called with the path of every completed hourly file.
@@ -76,12 +88,19 @@ type LogWriter struct {
 	done     chan struct{}
 }
 
-// New creates a LogWriter. Call Recover and then Start.
+// New creates a flow record writer. Call Recover and then Start.
 func New(logDir, systemID string) *LogWriter {
-	return &LogWriter{
+	return NewWriter[models.FlowRecord](logDir, systemID, models.CSVHeader, queueSize)
+}
+
+// NewWriter creates a writer whose files start with header. Call Recover
+// and then Start.
+func NewWriter[R any, P Record[R]](logDir, systemID, header string, queue int) *Writer[R, P] {
+	return &Writer[R, P]{
 		logDir:   filepath.Clean(logDir),
 		systemID: systemID,
-		records:  make(chan models.FlowRecord, queueSize),
+		header:   header,
+		records:  make(chan R, queue),
 		now:      time.Now,
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
@@ -89,18 +108,18 @@ func New(logDir, systemID string) *LogWriter {
 }
 
 // Write enqueues a record. It blocks when the queue is full.
-func (w *LogWriter) Write(r models.FlowRecord) {
+func (w *Writer[R, P]) Write(r R) {
 	w.records <- r
 }
 
 // PathFor returns the log file path for the hour containing t.
-func (w *LogWriter) PathFor(t time.Time) string {
+func (w *Writer[R, P]) PathFor(t time.Time) string {
 	return filepath.Join(w.logDir, t.Format("2006"), t.Format("01"), t.Format("02"), fmt.Sprintf("%02d.log", t.Hour()))
 }
 
 // InUse reports whether path is the file currently being written, or the
 // file of the current hour. Such files must not be signed or archived.
-func (w *LogWriter) InUse(path string) bool {
+func (w *Writer[R, P]) InUse(path string) bool {
 	path = filepath.Clean(path)
 	w.mu.Lock()
 	active := w.active
@@ -109,13 +128,13 @@ func (w *LogWriter) InUse(path string) bool {
 }
 
 // Active returns the file currently being written, or "".
-func (w *LogWriter) Active() string {
+func (w *Writer[R, P]) Active() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.active
 }
 
-func (w *LogWriter) setActive(path string) {
+func (w *Writer[R, P]) setActive(path string) {
 	w.mu.Lock()
 	w.active = path
 	w.mu.Unlock()
@@ -147,7 +166,7 @@ func ListLogFiles(logDir string) ([]string, error) {
 	return files, err
 }
 
-func (w *LogWriter) rel(path string) string {
+func (w *Writer[R, P]) rel(path string) string {
 	rel, err := filepath.Rel(w.logDir, path)
 	if err != nil {
 		return filepath.ToSlash(path)
@@ -159,7 +178,7 @@ func (w *LogWriter) rel(path string) string {
 // hourly files left behind by a crash or a shutdown. It must be called before
 // Start. Files of past hours are left in place for the finalizer to sign and
 // archive.
-func (w *LogWriter) Recover() error {
+func (w *Writer[R, P]) Recover() error {
 	st, err := w.loadState()
 	if err != nil {
 		log.Printf("Warning: cannot read chain state, starting a new chain: %v", err)
@@ -213,7 +232,7 @@ func (w *LogWriter) Recover() error {
 
 // Start opens the current hour's file if it already exists (restart within
 // the same hour) and starts the writer goroutine.
-func (w *LogWriter) Start() {
+func (w *Writer[R, P]) Start() {
 	t := w.resumeAt
 	if t.IsZero() {
 		t = w.now()
@@ -231,12 +250,12 @@ func (w *LogWriter) Start() {
 // Stop writes all queued records, closes the current file (without handing
 // it to OnClosed, since the hour is not over) and waits for the writer to
 // finish. The collector must be stopped first.
-func (w *LogWriter) Stop() {
+func (w *Writer[R, P]) Stop() {
 	w.stopOnce.Do(func() { close(w.stop) })
 	<-w.done
 }
 
-func (w *LogWriter) run() {
+func (w *Writer[R, P]) run() {
 	defer close(w.done)
 	ticker := time.NewTicker(flushInterval)
 	defer ticker.Stop()
@@ -264,7 +283,7 @@ func hourOf(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, t.Location())
 }
 
-func (w *LogWriter) handle(r models.FlowRecord) {
+func (w *Writer[R, P]) handle(r R) {
 	now := w.now()
 	if w.file == nil || !hourOf(now).Equal(w.hour) {
 		w.close(true)
@@ -273,7 +292,7 @@ func (w *LogWriter) handle(r models.FlowRecord) {
 			return
 		}
 	}
-	w.line = r.AppendCSV(w.line[:0])
+	w.line = P(&r).AppendCSV(w.line[:0])
 	w.chain.Add(w.line)
 	w.line = append(w.line, '\n')
 	if _, err := w.out.Write(w.line); err != nil {
@@ -283,7 +302,7 @@ func (w *LogWriter) handle(r models.FlowRecord) {
 
 // tick flushes the buffer and closes the file once its hour is over, so that
 // it is signed promptly even when no further traffic arrives.
-func (w *LogWriter) tick() {
+func (w *Writer[R, P]) tick() {
 	if w.file == nil {
 		return
 	}
@@ -298,7 +317,7 @@ func (w *LogWriter) tick() {
 	}
 }
 
-func (w *LogWriter) writeError(op string, err error) {
+func (w *Writer[R, P]) writeError(op string, err error) {
 	metrics.WriteErrors.Inc()
 	w.errCount++
 	if time.Since(w.lastErr) >= 10*time.Second {
@@ -308,7 +327,7 @@ func (w *LogWriter) writeError(op string, err error) {
 	}
 }
 
-func (w *LogWriter) open(now time.Time) error {
+func (w *Writer[R, P]) open(now time.Time) error {
 	path := w.PathFor(now)
 	w.setActive(path)
 	fail := func(err error) error {
@@ -336,7 +355,7 @@ func (w *LogWriter) open(now time.Time) error {
 	start := w.head
 	var c *chain.Chain
 	if st.Size() == 0 {
-		if _, err := f.WriteString(models.CSVHeader + "\n"); err != nil {
+		if _, err := f.WriteString(w.header + "\n"); err != nil {
 			return abort(err)
 		}
 		c = chain.New(start)
@@ -374,7 +393,7 @@ func (w *LogWriter) open(now time.Time) error {
 
 // close flushes and closes the current file, writes its .meta and advances
 // the chain head. When finalize is true the file is handed to OnClosed.
-func (w *LogWriter) close(finalize bool) {
+func (w *Writer[R, P]) close(finalize bool) {
 	if w.file == nil {
 		return
 	}
@@ -404,7 +423,7 @@ func (w *LogWriter) close(finalize bool) {
 	}
 }
 
-func (w *LogWriter) readMeta(logPath string) *chain.Meta {
+func (w *Writer[R, P]) readMeta(logPath string) *chain.Meta {
 	m, err := chain.ReadMeta(logPath + ".meta")
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -415,7 +434,7 @@ func (w *LogWriter) readMeta(logPath string) *chain.Meta {
 	return m
 }
 
-func (w *LogWriter) writeMeta(logPath string, start chain.Hash, c *chain.Chain) error {
+func (w *Writer[R, P]) writeMeta(logPath string, start chain.Hash, c *chain.Chain) error {
 	return chain.WriteMeta(logPath+".meta", &chain.Meta{
 		Version:   chain.MetaVersion,
 		Algorithm: chain.Algorithm,
@@ -428,7 +447,7 @@ func (w *LogWriter) writeMeta(logPath string, start chain.Hash, c *chain.Chain) 
 	})
 }
 
-func (w *LogWriter) loadState() (*state, error) {
+func (w *Writer[R, P]) loadState() (*state, error) {
 	data, err := os.ReadFile(filepath.Join(w.logDir, stateFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -443,7 +462,7 @@ func (w *LogWriter) loadState() (*state, error) {
 	return &st, nil
 }
 
-func (w *LogWriter) saveState(lastFile string) error {
+func (w *Writer[R, P]) saveState(lastFile string) error {
 	if err := os.MkdirAll(w.logDir, 0o750); err != nil {
 		return err
 	}

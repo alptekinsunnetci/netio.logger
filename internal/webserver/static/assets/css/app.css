@@ -1633,6 +1633,20 @@ fieldset {
   letter-spacing: 0.04em;
 }
 
+.stack > .kv-section:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
 .refresh-ctl {
   display: flex;
   align-items: center;

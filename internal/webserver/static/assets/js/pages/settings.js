@@ -1,6 +1,6 @@
 /* Copyright 2026 Alptekin Sünnetci · SPDX-License-Identifier: Apache-2.0 */
-// Settings: the timestamp provider (the only setting changed from the web
-// UI), the theme, the session, the configuration (read only) and about.
+// Settings: the timestamp provider (administrators), the theme, the
+// session and its password, the configuration (read only) and about.
 
 import { api } from '../api.js';
 import { h, icon, alertBox, badge, spinner, toast, fmtInt, fmtServerTime } from '../util.js';
@@ -15,16 +15,19 @@ export function mount(root, params, ctx) {
     h('div', { class: 'card-head' }, h('div', {}, h('h2', { class: 'card-title' }, icon(iconName), title),
       sub ? h('div', { class: 'card-sub', text: sub }) : null)), body);
 
+  const admin = ctx.session?.role === 'admin';
+  const ownPassword = ctx.session && !ctx.session.builtin;
   root.append(
-    card('stamp', 'Zaman damgası sağlayıcısı', 'Her saatlik dosya, saat kapandığında seçilen sağlayıcıdan zaman damgası alınarak imzalanır. Değişiklik bir sonraki dosyadan itibaren geçerlidir.', tsaBody),
+    admin ? card('stamp', 'Zaman damgası sağlayıcısı', 'Her saatlik dosya, saat kapandığında seçilen sağlayıcıdan zaman damgası alınarak imzalanır. Değişiklik bir sonraki dosyadan itibaren geçerlidir.', tsaBody) : null,
     h('div', { class: 'grid-2' },
       h('div', { class: 'stack' },
         card('monitor', 'Görünüm', null, h('div', { class: 'card-body' }, themePicker())),
-        card('user', 'Oturum', null, h('div', { class: 'card-body' }, sessionInfo(ctx.session)))),
+        card('user', 'Oturum', null, h('div', { class: 'card-body' }, sessionInfo(ctx.session))),
+        ownPassword ? card('key', 'Şifremi değiştir', 'Şifre değişince açık oturumlarınız kapanır; yeni şifreyle tekrar giriş yaparsınız.', h('div', { class: 'card-body' }, passwordForm())) : null),
       card('book', 'Hakkında', null, h('div', { class: 'card-body' }, about(ctx.session)))),
     card('sliders', 'Yapılandırma', 'Salt okunur. Değiştirmek için sunucuda netio-logger-setup reconfigure komutunu çalıştırın veya yapılandırma dosyasını düzenleyip servisi yeniden başlatın.', configBody));
 
-  loadTSA(tsaBody);
+  if (admin) loadTSA(tsaBody);
   loadConfig(configBody);
   return {};
 }
@@ -156,9 +159,44 @@ function sessionInfo(s) {
   const basic = s.method === 'basic';
   return h('dl', { class: 'kv' },
     h('dt', { text: 'Kullanıcı' }), h('dd', { text: s.user }),
+    h('dt', { text: 'Rol' }), h('dd', {}, s.role === 'admin' ? badge('info', 'Yönetici', 'shield') : badge(null, 'Operatör', 'user'),
+      s.builtin ? h('span', { class: 'small muted', text: ' yapılandırmadaki yerleşik hesap' }) : null),
     h('dt', { text: 'Giriş yöntemi' }), h('dd', {}, basic ? badge(null, 'HTTP Basic', 'key') : badge('info', 'Oturum çerezi', 'lock')),
     basic ? null : [h('dt', { text: 'İşlem yapılmazsa bitiş' }), h('dd', { text: fmtServerTime(s.expires_at, { seconds: false }) })],
     h('dt', { text: 'Kural' }), h('dd', { text: basic ? 'Tarayıcı her istekte kullanıcı adı ve şifreyi gönderir' : '30 dakika işlem yapılmazsa ya da girişten 12 saat sonra kapanır' }));
+}
+
+function passwordForm() {
+  const input = (id, label, autocomplete, hint) => {
+    const el = h('input', { class: 'input', id, type: 'password', autocomplete, required: true });
+    return [h('div', { class: 'field' }, h('label', { for: id, text: label }), el, hint ? h('span', { class: 'field-hint', text: hint }) : null), el];
+  };
+  const [curField, cur] = input('pw-current', 'Mevcut şifre', 'current-password');
+  const [newField, next] = input('pw-new', 'Yeni şifre', 'new-password', 'En az 10 karakter.');
+  const [againField, again] = input('pw-again', 'Yeni şifre (tekrar)', 'new-password');
+  const result = h('div', { hidden: true });
+  const btn = h('button', { class: 'btn btn-primary', type: 'submit' }, icon('check'), 'Şifreyi değiştir');
+  const form = h('form', { class: 'stack', novalidate: true }, curField, newField, againField, result, h('div', { class: 'form-actions' }, btn));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fail = (msg) => {
+      result.replaceChildren(alertBox('error', null, msg));
+      result.hidden = false;
+    };
+    if (!cur.value || !next.value) return fail('Mevcut ve yeni şifreyi girin.');
+    if ([...next.value].length < 10) return fail('Yeni şifre en az 10 karakter olmalı.');
+    if (next.value !== again.value) return fail('Yeni şifreler eşleşmiyor.');
+    btn.disabled = true;
+    try {
+      await api('/api/account/password', { method: 'POST', body: { current: cur.value, new: next.value } });
+      toast('Şifre değiştirildi; yeni şifreyle giriş yapın', 'good');
+      setTimeout(() => location.assign('/login'), 1200);
+    } catch (err) {
+      fail(err.message);
+      btn.disabled = false;
+    }
+  });
+  return form;
 }
 
 function about(s) {
@@ -185,6 +223,8 @@ async function loadConfig(body) {
     return;
   }
   const yes = (v) => (v ? badge('good', 'Açık', 'check') : badge(null, 'Kapalı'));
+  const off = () => badge(null, 'Kapalı');
+  const a = c.alerts || {};
   const rows = [
     ['Sistem kimliği', h('span', { class: 'mono', text: c.system_id }), 'Arşiv dosya adlarında kullanılır'],
     ['NetFlow/IPFIX portu', `UDP ${c.listen_port}`, null],
@@ -200,6 +240,16 @@ async function loadConfig(body) {
     ['Web kullanıcısı', h('span', { class: 'mono', text: c.web_user }), null],
     ['HTTPS', yes(c.web_tls), null],
     ['Metrik adresi', h('span', { class: 'mono', text: c.metrics_addr }), '/metrics ve /health'],
+    ['Kullanıcı dosyası', h('span', { class: 'mono', text: c.users_file || '—' }), 'Yerleşik yönetici dışındaki hesaplar'],
+    ['Denetim kaydı dizini', h('span', { class: 'mono', text: c.audit_dir || '—' }), 'Günlük, zincirli JSONL dosyaları'],
+    ['E-posta bildirimi', a.email ? h('span', { class: 'mono', text: `${a.email} · ${a.smtp}` }) : off(), 'ALERT_EMAIL_TO, SMTP_*'],
+    ['Webhook bildirimi', a.webhook ? h('span', { class: 'mono', text: a.webhook }) : off(), 'ALERT_WEBHOOK_URL (yol gizlenir)'],
+    ['Telegram bildirimi', a.telegram ? badge('good', 'Açık', 'check') : off(), 'ALERT_TELEGRAM_TOKEN, ALERT_TELEGRAM_CHAT'],
+    ['Bildirim tekrarı', a.repeat_hours ? `${fmtInt(a.repeat_hours)} saatte bir` : 'bir kez', 'ALERT_REPEAT_HOURS'],
+    ['Sessiz cihaz uyarısı', a.silence_minutes ? `${fmtInt(a.silence_minutes)} dakika` : off(), 'EXPORTER_SILENCE_MINUTES'],
+    ['Periyodik doğrulama', c.verify_hours ? `${fmtInt(c.verify_hours)} saatte bir${c.verify_full_days ? `, her arşiv ${fmtInt(c.verify_full_days)} günde bir yeniden` : ''}` : off(), 'VERIFY_INTERVAL_HOURS, VERIFY_FULL_DAYS'],
+    ['Yedekleme', c.backup_target ? h('span', { class: 'mono', text: `${c.backup_target} · ${fmtInt(c.backup_minutes)} dakikada bir` }) : off(), 'BACKUP_TARGET'],
+    ['DHCP syslog alıcısı', c.syslog_port ? `UDP/TCP ${c.syslog_port}` : off(), 'SYSLOG_PORT, SYSLOG_ALLOWED'],
   ];
   body.replaceChildren(h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
     h('tbody', {}, rows.map(([k, v, note]) => h('tr', {},

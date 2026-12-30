@@ -1,20 +1,21 @@
 /* Copyright 2026 Alptekin Sünnetci · SPDX-License-Identifier: Apache-2.0 */
 // System status: warnings, headline figures, the flow rate of the last hour,
-// exporters, signing and archiving, storage, the runtime and the audit log.
+// exporters, signing and archiving, storage, the runtime, the Zamane credit,
+// notifications, background verification and backups, and the audit log.
 // Refreshes every 10 seconds while the page is visible.
 
 import { api } from '../api.js';
 import { timeChart } from '../chart.js';
 import {
-  h, icon, alertBox, emptyState, badge, spinner,
-  fmtInt, fmtRate, fmtBytes, fmtDuration, fmtServerTime, fmtAgo, fmtPercent, fmtWall, toWall,
-  parseGoDuration, secondsSince,
+  h, icon, alertBox, emptyState, badge, spinner, toast, openDialog,
+  fmtInt, fmtDec, fmtRate, fmtBytes, fmtDuration, fmtServerTime, fmtAgo, fmtPercent, fmtWall, toWall,
+  parseGoDuration, secondsSince, fmtLongDate,
 } from '../util.js';
 
 const REFRESH_MS = 10000;
 const ACTIVE_SEC = 300; // an exporter is active if it sent a packet in the last 5 minutes
 
-const ACTIONS = {
+export const ACTIONS = {
   login: ['Giriş', null],
   logout: ['Çıkış', null],
   login_failed: ['Hatalı giriş', 'crit'],
@@ -23,9 +24,23 @@ const ACTIONS = {
   auth_blocked: ['Kimlik engellendi (Basic)', 'crit'],
   query: ['Sorgu', 'info'],
   export: ['CSV dışa aktarma', 'info'],
+  nat_lookup: ['NAT sorgusu', 'info'],
+  dhcp_query: ['DHCP sorgusu', 'info'],
+  dhcp_export: ['DHCP dışa aktarma', 'info'],
+  evidence: ['Delil paketi', 'info'],
   download: ['Arşiv indirme', 'info'],
   verify: ['Doğrulama', 'info'],
   settings: ['Ayar değişikliği', 'warn'],
+  credit: ['Kredi bilgisi', 'warn'],
+  notify_test: ['Bildirim testi', null],
+  backup_run: ['Yedekleme başlatıldı', null],
+  user_add: ['Kullanıcı eklendi', 'warn'],
+  user_update: ['Kullanıcı değişti', 'warn'],
+  user_delete: ['Kullanıcı silindi', 'warn'],
+  password_change: ['Şifre değişti', 'warn'],
+  password_change_failed: ['Şifre değişmedi', 'crit'],
+  audit_export: ['Denetim kaydı dışa aktarıldı', 'info'],
+  audit_verify: ['Denetim kaydı doğrulandı', null],
 };
 
 export function mount(root, params, ctx) {
@@ -67,6 +82,11 @@ export function mount(root, params, ctx) {
   const storage = h('div', { class: 'card-body' });
   const system = h('div', { class: 'card-body' });
   const audit = h('div');
+  const creditBody = h('div', { class: 'card-body' });
+  const notifyBody = h('div', { class: 'card-body' });
+  const safetyBody = h('div', { class: 'card-body' });
+  const creditCard = card('coins', 'Zamane kredisi', h('div', { class: 'card-sub', text: 'Her saatlik dosya bir zaman damgası harcar. Kalan kredi, girilen bakiyeden sayılan damgalar düşülerek tahmin edilir.' }), creditBody);
+  const admin = ctx.session?.role === 'admin';
 
   const card = (iconName, title, sub, body) => h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('div', {}, h('h2', { class: 'card-title' }, icon(iconName), title), sub)), body);
@@ -81,7 +101,13 @@ export function mount(root, params, ctx) {
       card('stamp', 'Zaman damgası ve arşiv', null, signing),
       card('disk', 'Depolama', null, storage),
       card('server', 'Sistem', null, system)),
-    card('list', 'Denetim kaydı', h('div', { class: 'card-sub', text: 'Son 50 olay. Bellekte en fazla 500 olay tutulur; tamamı sistem günlüğüne de yazılır.' }), audit));
+    h('div', { class: 'grid-3' },
+      creditCard,
+      card('bell', 'Bildirimler', null, notifyBody),
+      card('shield', 'Doğrulama ve yedekleme', null, safetyBody)),
+    ctx.session?.role === 'admin'
+      ? card('history', 'Denetim kaydı', h('div', { class: 'card-sub' }, 'Son 50 olay. Tamamı kalıcı ve zincirli ', h('a', { href: '#/audit', text: 'denetim kaydında' }), '.'), audit)
+      : null);
 
   const wrap = h('div', { class: 'rel' }, progress, loading, content);
   root.append(
@@ -104,7 +130,7 @@ export function mount(root, params, ctx) {
     try {
       const [st, au] = await Promise.all([
         api('/api/status', { background }),
-        api('/api/audit?limit=50', { background }),
+        ctx.session?.role === 'admin' ? api('/api/audit?limit=50', { background }) : { events: [] },
       ]);
       if (req !== state.req) return;
       render(st, au.events || []);
@@ -163,6 +189,9 @@ export function mount(root, params, ctx) {
     renderSigning(st, fin, sto);
     renderStorage(sto);
     renderSystem(st);
+    renderCredit(st);
+    renderNotify(st);
+    renderSafety(st);
     renderAudit(events);
   }
 
@@ -186,11 +215,11 @@ export function mount(root, params, ctx) {
     return h('span', { class: `kpi-state ${kind}` }, icon(iconName, 'icon-sm'), text);
   }
 
-  function meterBar(usedPct) {
+  function meterBar(usedPct, label = 'Disk doluluğu') {
     const kind = usedPct >= 95 ? ' crit' : usedPct >= 85 ? ' warn' : '';
     const fill = h('span');
     fill.style.width = `${Math.min(100, Math.max(0, usedPct)).toFixed(1)}%`;
-    return h('div', { class: `meter${kind}`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': usedPct.toFixed(0), 'aria-label': 'Disk doluluğu' }, fill);
+    return h('div', { class: `meter${kind}`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': usedPct.toFixed(0), 'aria-label': label }, fill);
   }
 
   function renderKpis(st, coll, sto) {
@@ -368,6 +397,184 @@ export function mount(root, params, ctx) {
       ['İşletim sistemi', `${rt.os}/${rt.arch} · ${rt.num_cpu} CPU`],
       ['Bellek', `${fmtInt(rt.memory_mb)} MB · ${fmtInt(rt.goroutines)} goroutine`],
     ]));
+  }
+
+  // -------------------------------------------------------------------------
+  // Zamane credit, notifications, verification and backups
+  // -------------------------------------------------------------------------
+
+  const KIND_LABEL = { add: 'Yükleme', set: 'Bakiye girildi' };
+
+  function renderCredit(st) {
+    const c = st.credit;
+    const zamane = st.tsa.provider === 'zamane';
+    creditCard.hidden = !c || (!zamane && !c.tracking);
+    if (creditCard.hidden) return;
+    const usage = [
+      ['Bugün', `${fmtInt(c.today)} damga`],
+      ['Günlük ortalama', c.per_day ? `${fmtDec(c.per_day)} damga` : h('span', { class: 'faint', text: 'henüz hesaplanmadı' })],
+    ];
+    const items = [];
+    if (!zamane) items.push(alertBox('info', null, 'Şu an FreeTSA kullanılıyor; Zamane damgası harcanmıyor.'));
+    if (!c.tracking) {
+      items.push(kv([...usage, ['Kalan', h('span', { class: 'faint', text: 'bilinmiyor: bakiye girilmedi' })]]));
+    } else {
+      const pct = c.basis > 0 ? Math.max(0, Math.min(100, (c.balance / c.basis) * 100)) : null;
+      const state = c.exhausted ? badge('crit', 'Bitti', 'alert') : c.low ? badge('warn', 'Azaldı', 'alert') : badge('good', 'Yeterli', 'check');
+      items.push(h('div', { class: 'kpi-value' }, fmtInt(c.balance), h('small', { text: ' damga kaldı (tahmini)' })));
+      if (pct !== null) items.push(meterBar(100 - pct, 'Kullanılan kredi'));
+      items.push(kv([
+        ['Durum', state],
+        ...usage,
+        ['Tahmini bitiş', c.runs_out ? `${fmtLongDate(c.runs_out)} (${fmtInt(Math.floor(c.days_left))} gün)` : h('span', { class: 'faint', text: 'kullanım verisi yok' })],
+        ['Sayılan', `${fmtInt(c.total)} damga${c.since ? ` · ${fmtServerTime(c.since, { seconds: false })} tarihinden beri` : ''}`],
+      ]));
+    }
+    if (c.history?.length) {
+      items.push(h('details', {}, h('summary', { text: `Kredi hareketleri (${c.history.length})` }),
+        h('ul', { class: 'plain-list small' }, c.history.slice(0, 10).map((e) =>
+          h('li', {}, `${fmtServerTime(e.time, { seconds: false })} · ${KIND_LABEL[e.kind] || e.kind} ${fmtInt(e.amount)} · ${e.user}${e.note ? ` · ${e.note}` : ''}`)))));
+    }
+    if (c.save_error) items.push(alertBox('warn', 'Sayaç kaydedilemiyor:', c.save_error));
+    if (admin) {
+      items.push(h('div', { class: 'form-actions' },
+        h('button', { class: 'btn btn-secondary btn-sm', type: 'button', onclick: () => creditDialog('add') }, icon('plus', 'icon-sm'), 'Kredi yükledim'),
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => creditDialog('set') }, icon('edit', 'icon-sm'), 'Kalan krediyi gir')));
+    }
+    creditBody.replaceChildren(h('div', { class: 'stack' }, items));
+  }
+
+  function creditDialog(kind) {
+    const amount = h('input', { class: 'input mono', id: 'dlg-amount', type: 'number', min: kind === 'add' ? 1 : 0, step: 1, inputmode: 'numeric', required: true });
+    const note = h('input', { class: 'input', id: 'dlg-note', type: 'text', maxlength: 120, placeholder: kind === 'add' ? 'Fatura no, sipariş no…' : 'Kamu SM portalı' });
+    const err = h('div', { hidden: true });
+    const add = kind === 'add';
+    const dlg = openDialog({
+      title: add ? 'Kredi yüklendi' : 'Kalan kredi',
+      content: [
+        h('p', { class: 'small muted', text: add
+          ? 'Kamu SM’den satın aldığınız damga sayısını girin; kalan krediye eklenir.'
+          : 'Kamu SM portalında görünen kalan damga sayısını girin; sayaç bu değerden devam eder.' }),
+        h('div', { class: 'field' }, h('label', { for: 'dlg-amount', text: add ? 'Yüklenen damga sayısı' : 'Kalan damga sayısı' }), amount),
+        h('div', { class: 'field' }, h('label', { for: 'dlg-note', text: 'Not (isteğe bağlı)' }), note),
+        err],
+      actions: [
+        h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => dlg.close() }, 'Vazgeç'),
+        h('button', {
+          class: 'btn btn-primary', type: 'button', onclick: async () => {
+            const n = Number(amount.value);
+            if (!amount.value || !Number.isInteger(n) || n < (add ? 1 : 0)) {
+              err.replaceChildren(alertBox('error', null, 'Geçerli bir sayı girin.'));
+              err.hidden = false;
+              return;
+            }
+            try {
+              await api('/api/credit', { method: 'POST', body: { kind, amount: n, note: note.value.trim() } });
+              dlg.close();
+              toast('Kredi bilgisi kaydedildi', 'good');
+              refresh(false);
+            } catch (e) {
+              err.replaceChildren(alertBox('error', null, e.message));
+              err.hidden = false;
+            }
+          },
+        }, 'Kaydet'),
+      ],
+    });
+    amount.focus();
+  }
+
+  function renderNotify(st) {
+    const n = st.notify;
+    const a = st.config.alerts || {};
+    if (!n || !n.enabled) {
+      notifyBody.replaceChildren(h('div', { class: 'stack' },
+        h('p', { class: 'muted', text: 'Bildirim kanalı yapılandırılmamış. Sorunlar yalnızca bu sayfada görünür.' }),
+        h('p', { class: 'small muted' }, 'E-posta (ALERT_EMAIL_TO ve SMTP_*), webhook (ALERT_WEBHOOK_URL) veya Telegram (ALERT_TELEGRAM_TOKEN ve ALERT_TELEGRAM_CHAT) için sunucuda ',
+          h('code', { text: 'netio-logger-setup reconfigure' }), ' çalıştırın.')));
+      return;
+    }
+    const target = { 'e-posta': a.email ? `${a.email} · ${a.smtp}` : a.smtp, webhook: a.webhook, Telegram: 'bot' };
+    const items = [h('ul', { class: 'plain-list' }, n.channels.map((c) => h('li', {},
+      h('div', {}, c.last_error ? badge('crit', c.name, 'alert') : badge('good', c.name, 'check'),
+        h('span', { class: 'small muted', text: ` ${target[c.name] || ''}` })),
+      h('div', { class: 'small faint' }, c.last_sent ? `Son gönderim ${fmtAgo(c.last_sent)}` : 'Henüz gönderim yok',
+        c.last_error ? ` · son hata ${fmtAgo(c.last_error_at)}: ${c.last_error}` : '')))),
+    kv([
+      ['Açık sorun', n.active.length ? `${fmtInt(n.active.length)} (bildirildi)` : 'yok'],
+      ['Tekrar', a.repeat_hours ? `süren sorunlar ${fmtInt(a.repeat_hours)} saatte bir yeniden` : 'her sorun bir kez bildirilir'],
+      ['Sessiz cihaz', a.silence_minutes ? `${fmtInt(a.silence_minutes)} dakika paket gelmezse` : 'kapalı'],
+      ['Son kontrol', when(n.last_check)],
+    ])];
+    if (admin) {
+      const btn = h('button', { class: 'btn btn-secondary btn-sm', type: 'button' }, icon('bell', 'icon-sm'), 'Test bildirimi gönder');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await api('/api/notify/test', { method: 'POST', body: {} });
+          toast('Test bildirimi gönderildi', 'good');
+        } catch (e) {
+          toast(e.message, 'error', 8000);
+        } finally {
+          btn.disabled = false;
+          refresh(true);
+        }
+      });
+      items.push(h('div', { class: 'form-actions' }, btn));
+    }
+    notifyBody.replaceChildren(h('div', { class: 'stack' }, items));
+  }
+
+  function renderSafety(st) {
+    const v = st.verify;
+    const b = st.backup;
+    const items = [];
+    items.push(h('div', { class: 'kv-section', text: 'Periyodik doğrulama' }));
+    if (!v) {
+      items.push(h('p', { class: 'small muted', text: 'Kapalı (VERIFY_INTERVAL_HOURS=0). Arşivler yalnızca elle doğrulanır.' }));
+    } else {
+      items.push(kv([
+        ['Durum', v.running ? badge('info', 'Çalışıyor', 'refresh') : v.failed_count ? badge('crit', `${fmtInt(v.failed_count)} arşiv bozuk`, 'alert') : badge('good', 'Sorun yok', 'check')],
+        ['Doğrulanan', `${fmtInt(v.verified)} / ${fmtInt(v.archives)} arşiv`],
+        ['Son çalışma', v.last_run ? h('span', {}, when(v.last_run), h('span', { class: 'faint', text: ` · ${fmtInt(v.last_checked)} arşiv` })) : when(null)],
+        ['Sonraki', v.next_run && !v.running ? when(v.next_run) : '—'],
+        ['Yeniden doğrulama', v.recheck_days ? `her arşiv ${fmtInt(v.recheck_days)} günde bir` : 'yalnızca yeni arşivler'],
+      ]));
+      if (v.failed?.length) {
+        items.push(h('ul', { class: 'plain-list small' }, v.failed.map((f) =>
+          h('li', {}, h('span', { class: 'mono', text: f.archive }), h('div', { class: 'faint', text: f.error })))));
+      }
+      if (v.last_error) items.push(alertBox('warn', 'Son çalışma tamamlanamadı:', v.last_error));
+    }
+    items.push(h('div', { class: 'kv-section', text: 'Yedekleme' }));
+    if (!b) {
+      items.push(h('p', { class: 'small muted', text: 'Kapalı. BACKUP_TARGET ile arşivler ve denetim kaydı başka bir diske veya rsync/SSH ile başka bir sunucuya kopyalanır.' }));
+    } else {
+      items.push(kv([
+        ['Hedef', h('span', { class: 'mono', text: b.target })],
+        ['Durum', b.running ? badge('info', 'Kopyalanıyor', 'refresh') : b.last_error ? badge('crit', 'Hata', 'alert') : b.last_success ? badge('good', 'Güncel', 'check') : badge(null, 'Henüz çalışmadı')],
+        ['Son başarılı', when(b.last_success)],
+        ['Son çalışma', b.last_run ? h('span', {}, when(b.last_run), h('span', { class: 'faint', text: b.copied >= 0 ? ` · ${fmtInt(b.copied)} dosya${b.bytes ? `, ${fmtBytes(b.bytes)}` : ''}` : '' })) : when(null)],
+        ['Sonraki', b.next_run && !b.running ? when(b.next_run) : '—'],
+      ]));
+      if (b.last_error) items.push(alertBox('error', 'Son hata:', b.last_error));
+      if (admin) {
+        const btn = h('button', { class: 'btn btn-secondary btn-sm', type: 'button', disabled: b.running }, icon('cloud', 'icon-sm'), 'Şimdi yedekle');
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            await api('/api/backup/run', { method: 'POST', body: {} });
+            toast('Yedekleme başlatıldı', 'good');
+          } catch (e) {
+            toast(e.message, 'error');
+          } finally {
+            setTimeout(() => refresh(true), 1500);
+          }
+        });
+        items.push(h('div', { class: 'form-actions' }, btn));
+      }
+    }
+    safetyBody.replaceChildren(h('div', { class: 'stack' }, items));
   }
 
   function renderAudit(events) {

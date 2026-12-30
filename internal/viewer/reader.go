@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ type Query struct {
 	NatIP, NatPort string // translated (post-NAT) endpoint, either direction
 	IP, Port       string // any endpoint: source, destination or NAT
 	Proto          string // TCP, UDP, ICMP, ICMPv6 or a protocol number
+	Event          string // NAT or firewall event, e.g. alloc or create
 }
 
 // Filter selects records. ParseFilter(Query{}) matches everything.
@@ -40,6 +42,7 @@ type Filter struct {
 	Src, Dst, Nat, Any                 netip.Prefix // invalid prefix = any
 	SrcPort, DstPort, NatPort, AnyPort int          // -1 = any
 	Proto                              string       // as written in the log; "" = any
+	Event                              string       // NAT event; "" = any
 
 	// From and To limit the record time, both inclusive, in
 	// models.TimeLayout; "" leaves that side open. Set them with SetWindow.
@@ -81,7 +84,21 @@ func ParseFilter(q Query) (Filter, error) {
 	if f.Proto, err = parseProto(q.Proto); err != nil {
 		return f, fmt.Errorf("geçersiz protokol: %w", err)
 	}
+	if f.Event, err = parseEvent(q.Event); err != nil {
+		return f, fmt.Errorf("geçersiz NAT olayı: %w", err)
+	}
 	return f, nil
+}
+
+// eventRe matches the names written to the nat_event column.
+var eventRe = regexp.MustCompile(`^[a-z]{1,16}(:[0-9]{1,3})?$`)
+
+func parseEvent(s string) (string, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" || eventRe.MatchString(s) {
+		return s, nil
+	}
+	return "", errors.New("create, delete, alloc, dealloc gibi bir olay adı olmalı")
 }
 
 // SetWindow limits the filter to records timestamped in [from, to].
@@ -102,6 +119,10 @@ func ParseTime(s string, loc *time.Location) (time.Time, error) {
 	}
 	return time.Time{}, errors.New("YYYY-AA-GGTSS:DD:ss biçiminde olmalı")
 }
+
+// ParsePrefix parses an address (a one-address prefix) or a CIDR prefix;
+// an empty string gives the zero prefix.
+func ParsePrefix(s string) (netip.Prefix, error) { return parsePrefix(s) }
 
 func parsePrefix(s string) (netip.Prefix, error) {
 	s = strings.TrimSpace(s)
@@ -159,7 +180,32 @@ func parseProto(s string) (string, error) {
 
 func (f *Filter) active() bool {
 	return f.Src.IsValid() || f.Dst.IsValid() || f.Nat.IsValid() || f.Any.IsValid() ||
-		f.SrcPort >= 0 || f.DstPort >= 0 || f.NatPort >= 0 || f.AnyPort >= 0 || f.Proto != ""
+		f.SrcPort >= 0 || f.DstPort >= 0 || f.NatPort >= 0 || f.AnyPort >= 0 || f.Proto != "" || f.Event != ""
+}
+
+// Prefixes returns the address prefixes of the filter. A record matches
+// only if each of them matches one of its addresses, so an hour whose
+// address index lacks one of them has no match.
+func (f *Filter) Prefixes() []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range []netip.Prefix{f.Src, f.Dst, f.Nat, f.Any} {
+		if p.IsValid() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Narrow reports whether the filter has an address prefix of at most 256
+// IPv4 addresses or an IPv6 /48: such a search reads few hours thanks to the
+// address index and may cover a longer window.
+func (f *Filter) Narrow() bool {
+	for _, p := range f.Prefixes() {
+		if (p.Addr().Is4() && p.Bits() >= 24) || (p.Addr().Is6() && p.Bits() >= 48) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Filter) natActive() bool { return f.Nat.IsValid() || f.NatPort >= 0 }
@@ -177,10 +223,20 @@ func matchPort(want int, got *uint16) bool {
 	return want < 0 || (got != nil && int(*got) == want)
 }
 
+// matchNatSrcPort matches the translated source port, or the port block
+// allocated to the translated source address (CGNAT).
+func matchNatSrcPort(want int, r *FlowRecord) bool {
+	if matchPort(want, r.NatSrcPort) {
+		return true
+	}
+	lo, hi, ok := r.NatPortRange()
+	return ok && want >= int(lo) && want <= int(hi)
+}
+
 // matchNat reports whether either translated endpoint of the record matches
 // the NAT filter.
 func (f *Filter) matchNat(r *FlowRecord) bool {
-	return (r.NatSrcIP != "" && matchIP(f.Nat, r.NatSrcIP) && matchPort(f.NatPort, r.NatSrcPort)) ||
+	return (r.NatSrcIP != "" && matchIP(f.Nat, r.NatSrcIP) && matchNatSrcPort(f.NatPort, r)) ||
 		(r.NatDstIP != "" && matchIP(f.Nat, r.NatDstIP) && matchPort(f.NatPort, r.NatDstPort))
 }
 
@@ -190,15 +246,16 @@ func (f *Filter) matchNat(r *FlowRecord) bool {
 func (f *Filter) matchAny(r *FlowRecord) bool {
 	sp, dp := r.SrcPort, r.DstPort
 	return (matchIP(f.Any, r.SrcIP) && matchPort(f.AnyPort, &sp)) ||
-		(matchIP(f.Any, r.DstIP) && matchPort(f.AnyPort, &dp)) ||
-		(r.NatSrcIP != "" && matchIP(f.Any, r.NatSrcIP) && matchPort(f.AnyPort, r.NatSrcPort)) ||
+		(r.DstIP != "" && matchIP(f.Any, r.DstIP) && matchPort(f.AnyPort, &dp)) ||
+		(r.NatSrcIP != "" && matchIP(f.Any, r.NatSrcIP) && matchNatSrcPort(f.AnyPort, r)) ||
 		(r.NatDstIP != "" && matchIP(f.Any, r.NatDstIP) && matchPort(f.AnyPort, r.NatDstPort))
 }
 
 func (f *Filter) match(r *FlowRecord) bool {
 	return (f.SrcPort < 0 || int(r.SrcPort) == f.SrcPort) &&
-		(f.DstPort < 0 || int(r.DstPort) == f.DstPort) &&
+		(f.DstPort < 0 || (r.DstIP != "" && int(r.DstPort) == f.DstPort)) &&
 		(f.Proto == "" || r.Protocol == f.Proto) &&
+		(f.Event == "" || r.NatEvent == f.Event) &&
 		matchIP(f.Src, r.SrcIP) &&
 		matchIP(f.Dst, r.DstIP) &&
 		(!f.natActive() || f.matchNat(r)) &&
@@ -206,13 +263,18 @@ func (f *Filter) match(r *FlowRecord) bool {
 }
 
 // parseRow parses a log line. Columns 8-11 (the NAT endpoints) are missing
-// in files written by older versions.
+// in files written before version 1.0, columns 12-16 (device times, NAT
+// event and port block) in files written before version 1.2.
 func parseRow(row []string) (FlowRecord, bool) {
-	if len(row) < 8 || len(row[0]) != len(models.TimeLayout) {
+	if len(row) < models.LegacyColumns || len(row[0]) != len(models.TimeLayout) {
 		return FlowRecord{}, false
 	}
 	sp, err1 := strconv.ParseUint(row[2], 10, 16)
-	dp, err2 := strconv.ParseUint(row[4], 10, 16)
+	var dp uint64
+	var err2 error
+	if row[3] != "" || row[4] != "" {
+		dp, err2 = strconv.ParseUint(row[4], 10, 16)
+	}
 	by, err3 := strconv.ParseUint(row[6], 10, 64)
 	pk, err4 := strconv.ParseUint(row[7], 10, 64)
 	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
@@ -228,9 +290,18 @@ func parseRow(row []string) (FlowRecord, bool) {
 		Bytes:    by,
 		Packets:  pk,
 	}
-	if len(row) >= 12 {
+	if len(row) >= models.NATColumns {
 		rec.NatSrcIP, rec.NatSrcPort = parseEndpoint(row[8], row[9])
 		rec.NatDstIP, rec.NatDstPort = parseEndpoint(row[10], row[11])
+	}
+	if len(row) >= models.Columns {
+		rec.FlowStart, rec.FlowEnd, rec.NatEvent = row[12], row[13], row[14]
+		lo, err1 := strconv.ParseUint(row[15], 10, 16)
+		hi, err2 := strconv.ParseUint(row[16], 10, 16)
+		if err1 == nil && err2 == nil {
+			l, h := uint16(lo), uint16(hi)
+			rec.NatPortStart, rec.NatPortEnd = &l, &h
+		}
 	}
 	return rec, true
 }
@@ -323,7 +394,7 @@ func ReadPage(r io.Reader, f Filter, offset, limit int) ([]FlowRecord, int, erro
 }
 
 // CSVWriter writes records in the current log format, with header. Lines
-// from older files, which have no NAT columns, are padded.
+// from older files, which have fewer columns, are padded.
 type CSVWriter struct {
 	w    *csv.Writer
 	cols []string

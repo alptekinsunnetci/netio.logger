@@ -140,6 +140,37 @@ type Config struct {
 	AllowedExporters string // comma separated IPs or CIDR prefixes; empty = any
 	LogIPv6          bool   // log IPv6 flows (IPv4 flows are always logged)
 	RetentionDays    int    // delete archives older than this many days; 0 = keep forever
+
+	// Web UI accounts besides WEB_USER, and the audit log; relative paths
+	// are in the working directory.
+	UsersFile string
+	AuditDir  string
+
+	// Alerts: e-mail, webhook and Telegram. Empty settings disable a channel.
+	AlertEmailTo           string // comma separated addresses
+	SMTPHost               string
+	SMTPPort               int
+	SMTPUser               string
+	SMTPPass               string
+	SMTPPassFile           string
+	SMTPFrom               string
+	SMTPTLS                string // starttls, tls or none
+	AlertWebhookURL        string
+	TelegramToken          string
+	TelegramChat           string
+	AlertRepeatHours       int // repeat an unresolved alert this often; 0 = once
+	ExporterSilenceMinutes int // warn when a known exporter is silent this long; 0 = off
+
+	// Automatic verification of the archives and backup copies.
+	VerifyIntervalHours   int    // verify new archives this often; 0 = off
+	VerifyFullDays        int    // verify every archive again this often; 0 = off
+	BackupTarget          string // a directory or user@host:/path (rsync over SSH); empty = off
+	BackupSSHKey          string // private key for an SSH target
+	BackupIntervalMinutes int
+
+	// Syslog receiver for DHCP lease logs.
+	SyslogPort    int    // UDP and TCP; 0 = off
+	SyslogAllowed string // comma separated IPs or CIDR prefixes; empty = any
 }
 
 // Load builds the configuration from environment variables; non-empty
@@ -165,6 +196,32 @@ func Load(overrides *Config) *Config {
 		AllowedExporters: getEnv("ALLOWED_EXPORTERS", ""),
 		LogIPv6:          getEnvBool("LOG_IPV6", true),
 		RetentionDays:    getEnvInt("RETENTION_DAYS", 0),
+
+		UsersFile: getEnv("USERS_FILE", "users.json"),
+		AuditDir:  getEnv("AUDIT_DIR", "audit"),
+
+		AlertEmailTo:           getEnv("ALERT_EMAIL_TO", ""),
+		SMTPHost:               getEnv("SMTP_HOST", ""),
+		SMTPPort:               getEnvInt("SMTP_PORT", 587),
+		SMTPUser:               getEnv("SMTP_USER", ""),
+		SMTPPass:               getEnv("SMTP_PASS", ""),
+		SMTPPassFile:           getEnv("SMTP_PASS_FILE", ""),
+		SMTPFrom:               getEnv("SMTP_FROM", ""),
+		SMTPTLS:                strings.ToLower(getEnv("SMTP_TLS", "starttls")),
+		AlertWebhookURL:        getEnv("ALERT_WEBHOOK_URL", ""),
+		TelegramToken:          getEnv("ALERT_TELEGRAM_TOKEN", ""),
+		TelegramChat:           getEnv("ALERT_TELEGRAM_CHAT", ""),
+		AlertRepeatHours:       getEnvInt("ALERT_REPEAT_HOURS", 24),
+		ExporterSilenceMinutes: getEnvInt("EXPORTER_SILENCE_MINUTES", 15),
+
+		VerifyIntervalHours:   getEnvInt("VERIFY_INTERVAL_HOURS", 24),
+		VerifyFullDays:        getEnvInt("VERIFY_FULL_DAYS", 30),
+		BackupTarget:          getEnv("BACKUP_TARGET", ""),
+		BackupSSHKey:          getEnv("BACKUP_SSH_KEY", ""),
+		BackupIntervalMinutes: getEnvInt("BACKUP_INTERVAL_MINUTES", 60),
+
+		SyslogPort:    getEnvInt("SYSLOG_PORT", 0),
+		SyslogAllowed: getEnv("SYSLOG_ALLOWED", ""),
 	}
 
 	if o := overrides; o != nil {
@@ -232,6 +289,117 @@ func (c *Config) Validate() error {
 	if _, err := c.ExporterPrefixes(); err != nil {
 		return err
 	}
+	if _, err := ParsePrefixes(c.SyslogAllowed, "syslog source"); err != nil {
+		return err
+	}
+	if c.SyslogPort < 0 || c.SyslogPort > 65535 {
+		return fmt.Errorf("invalid syslog port %d (0 = off)", c.SyslogPort)
+	}
+	if c.SyslogPort != 0 && (c.SyslogPort == c.WebPort || c.SyslogPort == c.MetricsPort) {
+		return fmt.Errorf("syslog port %d is already used by the web or metrics server", c.SyslogPort)
+	}
+	if c.SyslogPort != 0 && c.SyslogPort == c.ListenPort {
+		return fmt.Errorf("syslog port %d is already used for NetFlow/IPFIX", c.SyslogPort)
+	}
+	return c.validateAlerts()
+}
+
+// smtpTLSModes are the accepted SMTP_TLS values.
+var smtpTLSModes = map[string]bool{"starttls": true, "tls": true, "none": true}
+
+func (c *Config) validateAlerts() error {
+	if c.AlertEmailTo != "" {
+		if c.SMTPHost == "" || c.SMTPFrom == "" {
+			return errors.New("ALERT_EMAIL_TO needs SMTP_HOST and SMTP_FROM")
+		}
+		for _, a := range c.AlertRecipients() {
+			if !strings.Contains(a, "@") {
+				return fmt.Errorf("invalid alert e-mail address %q", a)
+			}
+		}
+	}
+	if c.SMTPTLS != "" && !smtpTLSModes[c.SMTPTLS] {
+		return fmt.Errorf("invalid SMTP_TLS %q: use starttls, tls or none", c.SMTPTLS)
+	}
+	if c.AlertEmailTo != "" && (c.SMTPPort < 1 || c.SMTPPort > 65535) {
+		return fmt.Errorf("invalid SMTP port %d", c.SMTPPort)
+	}
+	if c.AlertWebhookURL != "" {
+		u, err := url.Parse(c.AlertWebhookURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errors.New("ALERT_WEBHOOK_URL must be an http:// or https:// URL")
+		}
+	}
+	if (c.TelegramToken == "") != (c.TelegramChat == "") {
+		return errors.New("ALERT_TELEGRAM_TOKEN and ALERT_TELEGRAM_CHAT must be set together")
+	}
+	if c.TelegramToken != "" && !telegramTokenRe.MatchString(c.TelegramToken) {
+		return errors.New("ALERT_TELEGRAM_TOKEN does not look like a bot token (123456:ABC...)")
+	}
+	for name, v := range map[string]int{
+		"ALERT_REPEAT_HOURS": c.AlertRepeatHours, "EXPORTER_SILENCE_MINUTES": c.ExporterSilenceMinutes,
+		"VERIFY_INTERVAL_HOURS": c.VerifyIntervalHours, "VERIFY_FULL_DAYS": c.VerifyFullDays,
+	} {
+		if v < 0 {
+			return fmt.Errorf("%s must not be negative", name)
+		}
+	}
+	if c.BackupTarget != "" {
+		if c.BackupIntervalMinutes < 5 {
+			return errors.New("BACKUP_INTERVAL_MINUTES must be at least 5")
+		}
+		if _, _, err := c.Backup(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var (
+	telegramTokenRe = regexp.MustCompile(`^[0-9]{3,20}:[A-Za-z0-9_-]{20,100}$`)
+	// sshTargetRe is user@host:/absolute/path; host may be [IPv6].
+	sshTargetRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}@(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]{1,253}):(/[A-Za-z0-9._/-]*)$`)
+)
+
+// Backup returns the backup target: a local directory (remote false) or an
+// SSH destination user@host:/path for rsync.
+func (c *Config) Backup() (target string, remote bool, err error) {
+	t := strings.TrimSpace(c.BackupTarget)
+	switch {
+	case t == "":
+		return "", false, nil
+	case sshTargetRe.MatchString(t):
+		return t, true, nil
+	case strings.Contains(t, "@") || strings.Contains(t, ":") && !filepath.IsAbs(t):
+		return "", false, fmt.Errorf("invalid BACKUP_TARGET %q: use an absolute directory or user@host:/path", t)
+	case !filepath.IsAbs(t):
+		return "", false, fmt.Errorf("BACKUP_TARGET %q must be an absolute directory", t)
+	}
+	return filepath.Clean(t), false, nil
+}
+
+// AlertRecipients returns the addresses of ALERT_EMAIL_TO.
+func (c *Config) AlertRecipients() []string {
+	var out []string
+	for _, a := range strings.Split(c.AlertEmailTo, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// ResolveSMTPPass reads the SMTP password from SMTPPassFile when SMTPPass is
+// not set.
+func (c *Config) ResolveSMTPPass() error {
+	if c.SMTPPass != "" || c.SMTPPassFile == "" {
+		return nil
+	}
+	data, err := os.ReadFile(c.SMTPPassFile)
+	if err != nil {
+		return fmt.Errorf("cannot read SMTP password file: %w", err)
+	}
+	c.SMTPPass = strings.TrimRight(string(data), "\r\n")
 	return nil
 }
 
@@ -271,8 +439,18 @@ func (c *Config) ResolveWebPass() error {
 
 // ExporterPrefixes parses AllowedExporters. An empty result allows any exporter.
 func (c *Config) ExporterPrefixes() ([]netip.Prefix, error) {
+	return ParsePrefixes(c.AllowedExporters, "allowed exporter")
+}
+
+// SyslogPrefixes parses SyslogAllowed. An empty result allows any source.
+func (c *Config) SyslogPrefixes() ([]netip.Prefix, error) {
+	return ParsePrefixes(c.SyslogAllowed, "syslog source")
+}
+
+// ParsePrefixes parses a comma separated list of addresses and prefixes.
+func ParsePrefixes(list, what string) ([]netip.Prefix, error) {
 	var prefixes []netip.Prefix
-	for _, item := range strings.Split(c.AllowedExporters, ",") {
+	for _, item := range strings.Split(list, ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
 			continue
@@ -280,14 +458,14 @@ func (c *Config) ExporterPrefixes() ([]netip.Prefix, error) {
 		if strings.Contains(item, "/") {
 			p, err := netip.ParsePrefix(item)
 			if err != nil {
-				return nil, fmt.Errorf("invalid allowed exporter %q: %w", item, err)
+				return nil, fmt.Errorf("invalid %s %q: %w", what, item, err)
 			}
 			prefixes = append(prefixes, p.Masked())
 			continue
 		}
 		a, err := netip.ParseAddr(item)
 		if err != nil {
-			return nil, fmt.Errorf("invalid allowed exporter %q: %w", item, err)
+			return nil, fmt.Errorf("invalid %s %q: %w", what, item, err)
 		}
 		a = a.Unmap()
 		prefixes = append(prefixes, netip.PrefixFrom(a, a.BitLen()))

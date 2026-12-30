@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alptekinsunnetci/netio.logger/internal/index"
 	"github.com/alptekinsunnetci/netio.logger/internal/metrics"
 )
 
@@ -124,8 +125,9 @@ func pruneDay(dir string) (int, error) {
 	for _, e := range entries {
 		name := e.Name()
 		isZip := strings.HasSuffix(name, ".zip")
+		isIdx := strings.HasSuffix(name, ".zip"+index.Ext)
 		isTmp := strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".tmp")
-		if !e.Type().IsRegular() || !(isZip || isTmp) {
+		if !e.Type().IsRegular() || !(isZip || isIdx || isTmp) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {

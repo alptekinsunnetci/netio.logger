@@ -23,20 +23,33 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/alptekinsunnetci/netio.logger/internal/audit"
+	"github.com/alptekinsunnetci/netio.logger/internal/backup"
 	"github.com/alptekinsunnetci/netio.logger/internal/collector"
 	"github.com/alptekinsunnetci/netio.logger/internal/config"
+	"github.com/alptekinsunnetci/netio.logger/internal/credit"
+	"github.com/alptekinsunnetci/netio.logger/internal/dhcp"
+	"github.com/alptekinsunnetci/netio.logger/internal/index"
+	"github.com/alptekinsunnetci/netio.logger/internal/notify"
 	"github.com/alptekinsunnetci/netio.logger/internal/tsa"
+	"github.com/alptekinsunnetci/netio.logger/internal/users"
 	"github.com/alptekinsunnetci/netio.logger/internal/verify"
 	"github.com/alptekinsunnetci/netio.logger/internal/webserver"
 	"github.com/alptekinsunnetci/netio.logger/internal/worker"
 	"github.com/alptekinsunnetci/netio.logger/internal/writer"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
+
+// creditFile counts Zamane stamps, in the working directory next to
+// tsa_settings.json.
+const creditFile = "tsa_usage.json"
 
 // version is set at build time with -ldflags "-X main.version=v1.2.3".
 var version = "dev"
@@ -54,6 +67,8 @@ func main() {
 			os.Exit(runVerify(os.Args[2:]))
 		case "tsa-config":
 			os.Exit(runTSAConfig(os.Args[2:]))
+		case "audit-verify":
+			os.Exit(runAuditVerify(os.Args[2:]))
 		}
 	}
 
@@ -105,6 +120,7 @@ Usage:
   netio.logger -check-config [flags]  validate the configuration and exit
   netio.logger verify PATH...         verify log files, archives or directories
   netio.logger tsa-config [flags]     show or change the timestamp authority settings
+  netio.logger audit-verify [DIR]     verify the hash chain of the web UI audit log
 
 Flags:
 `, version, copyright)
@@ -156,6 +172,9 @@ Flags:
 	if err := cfg.ResolveWebPass(); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
 	}
+	if err := cfg.ResolveSMTPPass(); err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
+	}
 	exporters, _ := cfg.ExporterPrefixes()
 	if cfg.WebPass == "" {
 		cfg.WebPass = randomPassword()
@@ -176,32 +195,79 @@ Flags:
 		log.Printf("Warning: recovery incomplete: %v", err)
 	}
 
+	// Zamane credit: every stamp is counted against the purchased credit.
+	credits, err := credit.Open(creditFile, nil)
+	if err != nil {
+		log.Printf("Warning: Zamane credit counter: %v (starting a new one)", err)
+	}
+
+	// Timestamps: every Zamane stamp is counted against the credit.
+	stamp := func(ctx context.Context, path string) error {
+		settings := config.LoadTSASettings()
+		err := tsa.Timestamp(ctx, path, settings)
+		if err == nil && settings.Provider == config.ProviderZamane {
+			credits.Use(1)
+		}
+		return err
+	}
+
 	// Finalizer: timestamp closed hours, then archive them.
 	fin := &worker.Finalizer{
-		LogDir:     cfg.LogDir,
-		ArchiveDir: cfg.ArchiveDir,
-		SystemID:   cfg.SystemID,
-		InUse:      logWriter.InUse,
-		List:       func() ([]string, error) { return writer.ListLogFiles(cfg.LogDir) },
-		Timestamp: func(ctx context.Context, path string) error {
-			return tsa.Timestamp(ctx, path, config.LoadTSASettings())
-		},
+		LogDir:       cfg.LogDir,
+		ArchiveDir:   cfg.ArchiveDir,
+		SystemID:     cfg.SystemID,
+		IndexColumns: index.FlowColumns,
+		InUse:        logWriter.InUse,
+		List:         func() ([]string, error) { return writer.ListLogFiles(cfg.LogDir) },
+		Timestamp:    stamp,
 		HasTimestamp: tsa.HasTimestamp,
 	}
 	logWriter.OnClosed = fin.Enqueue
 	logWriter.Start()
 
 	finCtx, stopFin := context.WithCancel(context.Background())
-	finDone := make(chan struct{})
-	go func() {
-		defer close(finDone)
-		fin.Run(finCtx)
-	}()
+	var finWG sync.WaitGroup
+	finWG.Go(func() { fin.Run(finCtx) })
 
 	// Retention: delete archives older than the retention period.
 	retCtx, stopRet := context.WithCancel(context.Background())
 	defer stopRet()
 	go (&worker.Retention{ArchiveDir: cfg.ArchiveDir, Days: cfg.RetentionDays}).Run(retCtx)
+	go runIndexer(retCtx, cfg.ArchiveDir, index.FlowColumns)
+
+	// DHCP lease logs received over syslog: a stream of their own, with the
+	// same hash chain, timestamps, archives, retention and address index.
+	var dhcpRecv *dhcp.Receiver
+	var dhcpWriter *writer.Writer[dhcp.Record, *dhcp.Record]
+	if cfg.SyslogPort > 0 {
+		dhcpLogDir := filepath.Join(cfg.LogDir, webserver.DHCPDir)
+		dhcpArchiveDir := filepath.Join(cfg.ArchiveDir, webserver.DHCPDir)
+		dhcpWriter = writer.NewWriter[dhcp.Record](dhcpLogDir, cfg.SystemID, dhcp.CSVHeader, 5000)
+		if err := dhcpWriter.Recover(); err != nil {
+			log.Printf("Warning: DHCP log recovery incomplete: %v", err)
+		}
+		dhcpFin := &worker.Finalizer{
+			LogDir:       dhcpLogDir,
+			ArchiveDir:   dhcpArchiveDir,
+			SystemID:     webserver.DHCPArchiveID(cfg.SystemID),
+			IndexColumns: dhcp.IndexColumns,
+			InUse:        dhcpWriter.InUse,
+			List:         func() ([]string, error) { return writer.ListLogFiles(dhcpLogDir) },
+			Timestamp:    stamp,
+			HasTimestamp: tsa.HasTimestamp,
+		}
+		dhcpWriter.OnClosed = dhcpFin.Enqueue
+		dhcpWriter.Start()
+		finWG.Go(func() { dhcpFin.Run(finCtx) })
+		go (&worker.Retention{ArchiveDir: dhcpArchiveDir, Days: cfg.RetentionDays}).Run(retCtx)
+		go runIndexer(retCtx, dhcpArchiveDir, dhcp.IndexColumns)
+
+		allowed, _ := cfg.SyslogPrefixes()
+		dhcpRecv = &dhcp.Receiver{Port: cfg.SyslogPort, Allowed: allowed, Handle: dhcpWriter.Write}
+		if err := dhcpRecv.Start(); err != nil {
+			log.Fatalf("Failed to start the DHCP syslog receiver: %v", err)
+		}
+	}
 
 	coll := collector.New(collector.Options{
 		Port:    cfg.ListenPort,
@@ -213,14 +279,83 @@ Flags:
 		log.Fatalf("Failed to start collector: %v", err)
 	}
 
-	webSrv := newHTTPServer(fmt.Sprintf(":%d", cfg.WebPort), webserver.Handler(webserver.Options{
+	userStore, err := users.Open(cfg.UsersFile, cfg.WebUser)
+	if err != nil {
+		log.Printf("Warning: cannot open the user store %s, only %q can sign in: %v", cfg.UsersFile, cfg.WebUser, err)
+		userStore = nil
+	}
+	auditLog, err := audit.Open(cfg.AuditDir)
+	if err != nil {
+		log.Printf("Warning: cannot open the audit log in %s, keeping it in memory only: %v", cfg.AuditDir, err)
+		auditLog = audit.Memory()
+	}
+	defer auditLog.Close()
+
+	webOpts := webserver.Options{
 		Config:    cfg,
 		Version:   version,
 		Started:   startTime,
 		Collector: coll,
 		Finalizer: fin,
 		Writer:    logWriter,
-	}))
+		Users:     userStore,
+		Audit:     auditLog,
+		Credit:    credits,
+	}
+	if dhcpRecv != nil {
+		webOpts.DHCP = dhcpRecv
+	}
+	// Background verification of the archives.
+	if cfg.VerifyIntervalHours > 0 {
+		v := &verify.Verifier{
+			ArchiveDir: cfg.ArchiveDir,
+			Interval:   time.Duration(cfg.VerifyIntervalHours) * time.Hour,
+			Recheck:    time.Duration(cfg.VerifyFullDays) * 24 * time.Hour,
+			Pause:      50 * time.Millisecond,
+		}
+		go v.Run(retCtx)
+		webOpts.Verifier = v
+	}
+	// Backups of the archives and the audit log.
+	if target, remote, err := cfg.Backup(); err == nil && target != "" {
+		known, _ := filepath.Abs("backup_known_hosts")
+		b := &backup.Backup{
+			Target: target, Remote: remote, SSHKey: cfg.BackupSSHKey, KnownHosts: known,
+			Sources: []backup.Source{
+				{Dir: cfg.ArchiveDir, Name: "archive"},
+				{Dir: cfg.AuditDir, Name: "audit", Growing: true},
+			},
+			Interval: time.Duration(cfg.BackupIntervalMinutes) * time.Minute,
+		}
+		go b.Run(retCtx)
+		webOpts.Backup = b
+		log.Printf("Backup: every %d minutes to %s", cfg.BackupIntervalMinutes, target)
+	}
+	// Notifications of the problems the status page shows.
+	monitor := &notify.Monitor{
+		SystemID: cfg.SystemID,
+		Channels: notify.Channels(cfg),
+		Repeat:   time.Duration(cfg.AlertRepeatHours) * time.Hour,
+	}
+	webOpts.Notifier = monitor
+	web := webserver.New(webOpts)
+	monitor.Alerts = func() []notify.Alert {
+		ws := web.Warnings()
+		out := make([]notify.Alert, len(ws))
+		for i, w := range ws {
+			out[i] = notify.Alert{Key: w.Key, Level: w.Level, Message: w.Message}
+		}
+		return out
+	}
+	if len(monitor.Channels) > 0 {
+		names := make([]string, len(monitor.Channels))
+		for i, c := range monitor.Channels {
+			names[i] = c.Name()
+		}
+		log.Printf("Notifications: %s", strings.Join(names, ", "))
+		go monitor.Run(retCtx)
+	}
+	webSrv := newHTTPServer(fmt.Sprintf(":%d", cfg.WebPort), web)
 	if cfg.TLSEnabled() {
 		go serveTLS("web UI", webSrv, cfg.WebTLSCert, cfg.WebTLSKey)
 	} else {
@@ -242,7 +377,16 @@ Flags:
 	stopRet()
 	coll.Stop()
 	logWriter.Stop()
+	if dhcpRecv != nil {
+		dhcpRecv.Stop()
+		dhcpWriter.Stop()
+	}
 	stopFin()
+	finDone := make(chan struct{})
+	go func() {
+		finWG.Wait()
+		close(finDone)
+	}()
 	select {
 	case <-finDone:
 	case <-time.After(30 * time.Second):
@@ -253,6 +397,28 @@ Flags:
 	webSrv.Shutdown(shutdownCtx)
 	metricsSrv.Shutdown(shutdownCtx)
 	log.Println("Shutdown complete")
+}
+
+// runIndexer builds the address index of the archives that have none, such
+// as those written by older versions, newest first; and again every six
+// hours in case one could not be written at archive time.
+func runIndexer(ctx context.Context, archiveDir string, cols []int) {
+	wait := time.Minute // let the service settle after a start
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		n, err := index.BuildMissing(ctx, archiveDir, cols, 20*time.Millisecond)
+		if n > 0 {
+			log.Printf("Index: built the address index of %d archive(s) in %s", n, archiveDir)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("Index: %v", err)
+		}
+		wait = 6 * time.Hour
+	}
 }
 
 func newHTTPServer(addr string, h http.Handler) *http.Server {
@@ -352,6 +518,31 @@ func runVerify(args []string) int {
 	return 0
 }
 
+func runAuditVerify(args []string) int {
+	dir := "audit"
+	if len(args) > 0 {
+		dir = args[0]
+	} else if v := os.Getenv("AUDIT_DIR"); v != "" {
+		dir = v
+	}
+	r, err := audit.Verify(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 2
+	}
+	fmt.Printf("%s: %d file(s), %d event(s)", dir, r.Files, r.Events)
+	if r.First != "" {
+		fmt.Printf(", %s .. %s", r.First, r.Last)
+	}
+	fmt.Println()
+	if !r.OK {
+		fmt.Println("FAIL ", r.Error)
+		return 1
+	}
+	fmt.Println("OK    the hash chain is intact")
+	return 0
+}
+
 // checkConfig validates everything the service needs before it starts, so
 // that an installer can catch mistakes before restarting the service.
 func checkConfig(cfg *config.Config) int {
@@ -393,7 +584,7 @@ func checkConfig(cfg *config.Config) int {
 		}
 	}
 
-	for _, dir := range []string{cfg.LogDir, cfg.ArchiveDir} {
+	for _, dir := range []string{cfg.LogDir, cfg.ArchiveDir, cfg.AuditDir} {
 		if err := checkWritable(dir); err != nil {
 			fail("directory %s is not writable: %v", dir, err)
 		} else {
@@ -428,6 +619,65 @@ func checkConfig(cfg *config.Config) int {
 		}
 	} else {
 		ok("TSA provider: FreeTSA")
+	}
+
+	// Notifications.
+	if err := cfg.ResolveSMTPPass(); err != nil {
+		fail("%v", err)
+	}
+	if channels := notify.Channels(cfg); len(channels) == 0 {
+		warn("no notification channel: problems are only shown in the web UI (set ALERT_EMAIL_TO, ALERT_WEBHOOK_URL or ALERT_TELEGRAM_*)")
+	} else {
+		names := make([]string, len(channels))
+		for i, c := range channels {
+			names[i] = c.Name()
+		}
+		ok("notifications: %s (send a test from the status page)", strings.Join(names, ", "))
+	}
+
+	// Verification and backups.
+	if cfg.VerifyIntervalHours > 0 {
+		ok("archives are verified every %d hours, each one again every %d days", cfg.VerifyIntervalHours, cfg.VerifyFullDays)
+	} else {
+		warn("background verification of the archives is off (VERIFY_INTERVAL_HOURS=0)")
+	}
+	switch target, remote, err := cfg.Backup(); {
+	case err != nil:
+		fail("backup: %v", err)
+	case target == "":
+		warn("no backup target: the archives exist on one disk only (set BACKUP_TARGET)")
+	case remote:
+		if _, err := exec.LookPath("rsync"); err != nil {
+			fail("backup to %s needs rsync, which is not in PATH", target)
+		} else if cfg.BackupSSHKey != "" {
+			if _, err := os.Stat(cfg.BackupSSHKey); err != nil {
+				fail("backup SSH key: %v", err)
+			} else {
+				ok("backup every %d minutes to %s (rsync over SSH)", cfg.BackupIntervalMinutes, target)
+			}
+		} else {
+			ok("backup every %d minutes to %s (rsync over SSH, default key)", cfg.BackupIntervalMinutes, target)
+		}
+	default:
+		// Not created here: a missing directory may be a disk that is not
+		// mounted, and the backup must not fill the system disk instead.
+		if fi, err := os.Stat(target); err != nil || !fi.IsDir() {
+			fail("backup directory %s does not exist (is the disk mounted?)", target)
+		} else if err := checkWritable(target); err != nil {
+			fail("backup directory %s is not writable: %v", target, err)
+		} else {
+			ok("backup every %d minutes to %s", cfg.BackupIntervalMinutes, target)
+		}
+	}
+
+	// DHCP logs.
+	if cfg.SyslogPort > 0 {
+		allowed, _ := cfg.SyslogPrefixes()
+		if len(allowed) == 0 {
+			warn("DHCP syslog on udp/tcp %d is accepted from any address (set SYSLOG_ALLOWED)", cfg.SyslogPort)
+		} else {
+			ok("DHCP syslog on udp/tcp %d from %v", cfg.SyslogPort, allowed)
+		}
 	}
 
 	if failed {

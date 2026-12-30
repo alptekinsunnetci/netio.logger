@@ -4,61 +4,39 @@
 package webserver
 
 import (
+	"encoding/csv"
+	"fmt"
 	"log"
-	"net"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/alptekinsunnetci/netio.logger/internal/audit"
+	"github.com/alptekinsunnetci/netio.logger/internal/webauth"
 )
 
-// AuditEvent is one action taken in the web UI.
-type AuditEvent struct {
-	Time   time.Time `json:"time"`
-	User   string    `json:"user"`
-	IP     string    `json:"ip"`
-	Action string    `json:"action"`
-	Detail string    `json:"detail,omitempty"`
+// auditor records what web UI users do: in the hash-chained audit log (see
+// package audit) and in the application log (journald on systemd).
+type auditor struct {
+	log *audit.Log
 }
 
-// auditLog keeps the most recent events in memory for the status page.
-// Every event is also written to the application log, which is the durable
-// record (journald on systemd installations).
-type auditLog struct {
-	mu     sync.Mutex
-	events []AuditEvent // ring buffer
-	next   int
-	full   bool
-}
-
-func newAuditLog(size int) *auditLog {
-	return &auditLog{events: make([]AuditEvent, size)}
-}
-
-func (a *auditLog) record(r *http.Request, user, action, detail string) {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
-	}
+func (a *auditor) record(r *http.Request, user, action, detail string) {
+	ip := remoteIP(r)
 	// The user name comes from failed logins too, so it is attacker
 	// controlled: keep both free-text fields short and printable.
 	user, detail = clip(user, maxAuditUser), clip(detail, maxAuditDetail)
 	log.Printf("Web audit: action=%s user=%q ip=%s %s", action, user, ip, detail)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.events[a.next] = AuditEvent{Time: time.Now(), User: user, IP: ip, Action: action, Detail: detail}
-	a.next = (a.next + 1) % len(a.events)
-	if a.next == 0 {
-		a.full = true
-	}
+	a.log.Record(user, webauth.Role(r), ip, action, detail)
 }
 
 const (
 	maxAuditUser   = 64
-	maxAuditDetail = 256
+	maxAuditDetail = 512
 )
 
 // clip shortens s to at most n runes. Line breaks become spaces and other
@@ -77,29 +55,127 @@ func clip(s string, n int) string {
 	}, s)
 }
 
-// recent returns up to n events, newest first.
-func (a *auditLog) recent(n int) []AuditEvent {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	count := a.next
-	if a.full {
-		count = len(a.events)
+// auditQuery parses the filters of /api/audit and /api/audit/export. The
+// window is given in days (from, to: YYYY-MM-DD) and defaults to the last
+// seven days.
+func (s *server) auditQuery(r *http.Request) (audit.Query, error) {
+	q := r.URL.Query()
+	now := s.Now()
+	aq := audit.Query{
+		From: now.AddDate(0, 0, -6), To: now,
+		User: strings.TrimSpace(q.Get("user")), Action: strings.TrimSpace(q.Get("action")),
+		Text: strings.TrimSpace(q.Get("q")),
 	}
-	// Size the result by what is stored, never by the request.
-	out := make([]AuditEvent, 0, count)
-	for i := 1; i <= count && i <= n; i++ {
-		out = append(out, a.events[(a.next-i+len(a.events))%len(a.events)])
+	var err error
+	if v := q.Get("from"); v != "" {
+		if aq.From, err = time.ParseInLocation(time.DateOnly, v, time.Local); err != nil {
+			return aq, fmt.Errorf("geçersiz başlangıç günü: %s", v)
+		}
 	}
-	return out
+	if v := q.Get("to"); v != "" {
+		if aq.To, err = time.ParseInLocation(time.DateOnly, v, time.Local); err != nil {
+			return aq, fmt.Errorf("geçersiz bitiş günü: %s", v)
+		}
+	}
+	if aq.To.Before(aq.From) {
+		return aq, fmt.Errorf("bitiş günü başlangıçtan önce olamaz")
+	}
+	if aq.To.Sub(aq.From) > 400*24*time.Hour {
+		return aq, fmt.Errorf("en fazla 400 günlük kayıt aranabilir")
+	}
+	return aq, nil
 }
 
+// handleAudit lists audit events. With only "limit" it returns the latest
+// events (the status page); otherwise it searches the log.
 func (s *server) handleAudit(w http.ResponseWriter, r *http.Request) {
-	n := 100
-	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
-		n = v
+	q := r.URL.Query()
+	if len(q) == 1 && q.Get("limit") != "" || len(q) == 0 {
+		n := 100
+		if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 {
+			n = min(v, 500)
+		}
+		writeJSON(w, map[string]any{"events": s.audit.log.Recent(n)})
+		return
 	}
-	if size := len(s.audit.events); n > size {
-		n = size
+	aq, err := s.auditQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	writeJSON(w, map[string]any{"events": s.audit.recent(n)})
+	size := 100
+	if v, err := strconv.Atoi(q.Get("page_size")); err == nil && v > 0 && v <= 500 {
+		size = v
+	}
+	page := 1
+	if v, err := strconv.Atoi(q.Get("page")); err == nil && v > 0 {
+		page = v
+	}
+	aq.Offset, aq.Limit = (page-1)*size, size
+	events, total, err := s.audit.log.Search(aq)
+	if err != nil {
+		log.Printf("Audit search failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "Denetim kaydı okunamadı")
+		return
+	}
+	if events == nil {
+		events = []audit.Event{}
+	}
+	writeJSON(w, map[string]any{
+		"events": events, "total": total, "page": page, "page_size": size,
+		"total_pages": max(1, (total+size-1)/size),
+		"from":        aq.From.Format(time.DateOnly), "to": aq.To.Format(time.DateOnly),
+		"persistent": s.audit.log.Dir() != "",
+	})
+}
+
+func (s *server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
+	aq, err := s.auditQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	aq.Limit = 1 << 30
+	events, _, err := s.audit.log.Search(aq)
+	if err != nil {
+		log.Printf("Audit export failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "Denetim kaydı okunamadı")
+		return
+	}
+	s.audit.record(r, webauth.User(r), "audit_export", fmt.Sprintf("from=%s to=%s rows=%d", aq.From.Format(time.DateOnly), aq.To.Format(time.DateOnly), len(events)))
+	name := fmt.Sprintf("netio_%s_denetim_%s_%s.csv", s.cfg.SystemID, aq.From.Format("20060102"), aq.To.Format("20060102"))
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	cw := csv.NewWriter(w)
+	cw.Write([]string{"seq", "time", "user", "role", "ip", "action", "detail", "prev", "hash"})
+	for i := len(events) - 1; i >= 0; i-- { // oldest first, as in the log
+		e := &events[i]
+		cw.Write([]string{strconv.FormatUint(e.Seq, 10), e.Time, csvSafe(e.User), e.Role, e.IP, e.Action, csvSafe(e.Detail), e.Prev, e.Hash})
+	}
+	cw.Flush()
+}
+
+// csvSafe keeps spreadsheet programs from running a cell as a formula: user
+// names and details can come from anyone who tries to log in.
+func csvSafe(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t", rune(s[0])) {
+		return "'" + s
+	}
+	return s
+}
+
+func (s *server) handleAuditVerify(w http.ResponseWriter, r *http.Request) {
+	dir := s.audit.log.Dir()
+	if dir == "" {
+		writeError(w, http.StatusConflict, "Denetim kaydı yalnızca bellekte tutuluyor; doğrulanacak dosya yok")
+		return
+	}
+	res, err := audit.Verify(dir)
+	if err != nil {
+		log.Printf("Audit verify failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "Denetim kaydı okunamadı")
+		return
+	}
+	s.audit.record(r, webauth.User(r), "audit_verify", fmt.Sprintf("ok=%t events=%d", res.OK, res.Events))
+	writeJSON(w, res)
 }

@@ -5,6 +5,7 @@
 package webserver
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -21,8 +22,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alptekinsunnetci/netio.logger/internal/audit"
+	"github.com/alptekinsunnetci/netio.logger/internal/backup"
 	"github.com/alptekinsunnetci/netio.logger/internal/collector"
 	"github.com/alptekinsunnetci/netio.logger/internal/config"
+	"github.com/alptekinsunnetci/netio.logger/internal/credit"
+	"github.com/alptekinsunnetci/netio.logger/internal/dhcp"
+	"github.com/alptekinsunnetci/netio.logger/internal/notify"
+	"github.com/alptekinsunnetci/netio.logger/internal/users"
+	"github.com/alptekinsunnetci/netio.logger/internal/verify"
 	"github.com/alptekinsunnetci/netio.logger/internal/viewer"
 	"github.com/alptekinsunnetci/netio.logger/internal/webauth"
 	"github.com/alptekinsunnetci/netio.logger/internal/worker"
@@ -47,7 +55,28 @@ type Options struct {
 		InUse(path string) bool
 		Active() string
 	}
-	Now func() time.Time
+	// Users holds the accounts besides the built-in administrator; nil
+	// allows only that one.
+	Users *users.Store
+	// Audit is the durable audit log; nil keeps events in memory only.
+	Audit *audit.Log
+	// Credit counts Zamane stamps against the purchased credit.
+	Credit *credit.Tracker
+	// Notifier sends alerts; the status page shows its channels.
+	Notifier interface {
+		Status() notify.Status
+		Test(ctx context.Context, user string) error
+	}
+	// Verifier re-verifies the archives in the background.
+	Verifier interface{ Status() verify.RunStatus }
+	// Backup copies the archives and the audit log to BACKUP_TARGET.
+	Backup interface {
+		Status() backup.Status
+		Trigger() bool
+	}
+	// DHCP is the syslog receiver of DHCP logs; nil when SYSLOG_PORT is 0.
+	DHCP interface{ Stats() dhcp.Stats }
+	Now  func() time.Time
 }
 
 type server struct {
@@ -55,7 +84,7 @@ type server struct {
 	cfg    *config.Config
 	static fs.FS
 	auth   *webauth.Auth
-	audit  *auditLog
+	audit  *auditor
 	verify chan struct{} // one verification at a time
 	scans  chan struct{} // limits concurrent searches and exports
 
@@ -64,9 +93,24 @@ type server struct {
 	storageScan sync.Mutex // held while the archive directory is walked
 }
 
+// Server is the web UI.
+type Server struct {
+	s *server
+	h http.Handler
+}
+
+func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { srv.h.ServeHTTP(w, r) }
+
+// Warnings returns the problems the status page shows now, for
+// notifications.
+func (srv *Server) Warnings() []Warning { return srv.s.currentWarnings() }
+
 // Handler returns the web UI handler. Everything except the login page and
 // the static assets requires authentication.
-func Handler(o Options) http.Handler {
+func Handler(o Options) http.Handler { return New(o) }
+
+// New returns the web UI.
+func New(o Options) *Server {
 	staticSub, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		panic(err)
@@ -77,17 +121,25 @@ func Handler(o Options) http.Handler {
 	if o.Started.IsZero() {
 		o.Started = o.Now()
 	}
+	if o.Audit == nil {
+		o.Audit = audit.Memory()
+	}
 	s := &server{
 		Options: o,
 		cfg:     o.Config,
 		static:  staticSub,
-		audit:   newAuditLog(500),
+		audit:   &auditor{log: o.Audit},
 		verify:  make(chan struct{}, 1),
 		scans:   make(chan struct{}, maxScans),
+	}
+	var store webauth.UserStore
+	if o.Users != nil {
+		store = o.Users
 	}
 	s.auth = webauth.New(webauth.Options{
 		User:   o.Config.WebUser,
 		Pass:   o.Config.WebPass,
+		Users:  store,
 		Secure: o.Config.TLSEnabled(),
 		Public: isPublic,
 		Audit:  s.audit.record,
@@ -100,14 +152,32 @@ func Handler(o Options) http.Handler {
 	mux.HandleFunc("GET /api/session", s.handleSession)
 	mux.HandleFunc("GET /api/logs", s.handleLogs)
 	mux.HandleFunc("GET /api/export", s.handleExport)
+	mux.HandleFunc("GET /api/nat-lookup", s.handleNatLookup)
+	mux.HandleFunc("GET /api/evidence", s.handleEvidence)
+	mux.HandleFunc("GET /api/dhcp", s.handleDHCP)
+	mux.HandleFunc("GET /api/dhcp/export", s.handleDHCPExport)
+	mux.HandleFunc("GET /api/dhcp/at", s.handleDHCPAt)
+	mux.HandleFunc("GET /api/dhcp/sources", s.handleDHCPSources)
 	mux.HandleFunc("GET /api/download", s.handleDownload)
 	mux.HandleFunc("GET /api/archive", s.handleArchiveDay)
 	mux.HandleFunc("GET /api/archive/days", s.handleArchiveDays)
 	mux.HandleFunc("POST /api/verify", s.handleVerify)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
-	mux.HandleFunc("GET /api/audit", s.handleAudit)
-	mux.HandleFunc("GET /api/tsa-settings", s.handleGetTSA)
-	mux.HandleFunc("POST /api/tsa-settings", s.handleSaveTSA)
+	mux.HandleFunc("POST /api/account/password", s.handleChangePassword)
+
+	// Administrators only.
+	mux.HandleFunc("GET /api/audit", adminOnly(s.handleAudit))
+	mux.HandleFunc("GET /api/audit/export", adminOnly(s.handleAuditExport))
+	mux.HandleFunc("POST /api/audit/verify", adminOnly(s.handleAuditVerify))
+	mux.HandleFunc("GET /api/users", adminOnly(s.handleListUsers))
+	mux.HandleFunc("POST /api/users", adminOnly(s.handleAddUser))
+	mux.HandleFunc("PUT /api/users/{name}", adminOnly(s.handleUpdateUser))
+	mux.HandleFunc("DELETE /api/users/{name}", adminOnly(s.handleDeleteUser))
+	mux.HandleFunc("GET /api/tsa-settings", adminOnly(s.handleGetTSA))
+	mux.HandleFunc("POST /api/tsa-settings", adminOnly(s.handleSaveTSA))
+	mux.HandleFunc("POST /api/credit", adminOnly(s.handleCredit))
+	mux.HandleFunc("POST /api/notify/test", adminOnly(s.handleNotifyTest))
+	mux.HandleFunc("POST /api/backup/run", adminOnly(s.handleBackupRun))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Bilinmeyen API adresi")
 	})
@@ -131,7 +201,7 @@ func Handler(o Options) http.Handler {
 	})
 	mux.HandleFunc("GET /login", s.page("login.html"))
 	mux.HandleFunc("GET /{$}", s.page("index.html"))
-	return securityHeaders(crossSiteGuard(s.auth.Wrap(mux)))
+	return &Server{s: s, h: securityHeaders(crossSiteGuard(s.auth.Wrap(mux)))}
 }
 
 // crossSiteGuard refuses API requests that the browser marks as started by
@@ -195,11 +265,14 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 	info := s.auth.Info(r)
 	writeJSON(w, map[string]any{
 		"user":        info.User,
+		"role":        info.Role,
+		"builtin":     info.Builtin,
 		"method":      info.Method,
 		"expires_at":  info.ExpiresAt,
 		"system_id":   s.cfg.SystemID,
 		"version":     s.Version,
 		"server_time": s.Now().Format(time.RFC3339),
+		"dhcp":        s.DHCP != nil,
 	})
 }
 
@@ -259,8 +332,10 @@ const maxArchiveParts = 100
 // has one. When records of an hour that is already archived are written
 // again, for example after the clock was set back, the archiver puts them in
 // NAME_2.zip, NAME_3.zip and so on.
-func (s *server) archiveParts(q hourQuery) []string {
-	base := q.archivePath(s.cfg)
+func (s *server) archiveParts(q hourQuery) []string { return archivePartsOf(q.archivePath(s.cfg)) }
+
+// archivePartsOf returns the archive base and its further parts that exist.
+func archivePartsOf(base string) []string {
 	var out []string
 	for i := 1; i <= maxArchiveParts; i++ {
 		path := base
