@@ -2,6 +2,45 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.2] - 2026-12-30
+
+Açık kaynak öncesi sürümlerin zstd ile sıkıştırdığı eski arşivler artık okunabiliyor. 1.2.0 ile gelen arka plan doğrulaması bu arşivleri "doğrulamadan geçmedi" diye gösteriyordu; dosyalar bozuk değildi, yalnızca okunamıyordu.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. 1.1.x'ten geliyorsanız 1.2.0'ın güncelleme notları da geçerlidir.
+
+Durum sayfasında eski tarihli arşivler için `… arşiv doğrulamadan geçmedi` hatası görüyorsanız arşivlere dokunmayın ve yedekten geri yüklemeyin. Servis başladıktan 3 dakika sonraki ilk doğrulama turunda bu arşivler yeniden kontrol edilir ve hata kalkar. Eski arşivlerin hash zinciri yeniden hesaplanamadığı ve zaman damgası bulunmadığı için `verify` çıktısında bunlar uyarı (WARN) olarak görünmeye devam eder.
+
+### Düzeltmeler
+
+- Zstd ile sıkıştırılmış ZIP arşivleri (yöntem 93) okunamıyor, `zip: unsupported compression algorithm` hatası veriyordu. Arka plan doğrulaması ve `verify` komutu bu yüzden eski arşivleri başarısız sayıyordu.
+
+### Bağımlılıklar
+
+- github.com/klauspost/compress 1.20.1 binary'ye eklendi (zstd çözücü). Lisansı `THIRD_PARTY_NOTICES.txt` içindedir.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
+
 ## [1.2.1] - 2026-12-30
 
 1.2.0'da Sistem durumu sayfası açılmıyordu; bu sürüm bunu düzeltir. Zamane bir isteği gerekçe vermeden reddettiğinde sebebin bulunabilmesi için istemci çıktısı artık servis günlüğüne yazılıyor. 1.2.0 kullanıyorsanız güncelleyin.
