@@ -374,6 +374,8 @@ FreeTSA istekleri nonce ve sertifika talebiyle gönderilir; gelen yanıtın imza
 
 Zamane için: Kamu SM'nin sağladığı istemci ZIP dosyasındaki JAR'ı sunucuya kopyalayın ve `sudo /usr/local/sbin/netio-logger-setup reconfigure` ile Zamane'yi seçin; script JAR'ı `/home/netio/zamane/` altına kopyalar ve gerekirse Java'yı kurar. Elle kurulumda JAR'ı servis kullanıcısının okuyabileceği bir yere koyun, Java'yı kurun ve `tsa-config` komutuyla JAR yolu, kullanıcı adı, şifre ve sunucu adresini girin. JAR yolu güvenlik nedeniyle yalnızca sunucuda ayarlanır; kullanıcı adı, şifre, sunucu ve port daha sonra web arayüzünün [Ayarlar](#ayarlar) sayfasından da değiştirilebilir. Kurulumu `test_zamane.sh` ile önceden deneyebilirsiniz. Zamane istemcisi şifreyi komut satırı parametresi olarak aldığından, çalıştığı sırada şifre sunucudaki diğer kullanıcılara `ps` çıktısında görünebilir.
 
+Zamane kredi ile çalışır: her saatlik dosya bir zaman damgası, yani bir kredi harcar (yılda yaklaşık 8.760). Kredi bittiğinde Zamane istekleri `… kredisi yetersiz` gerekçesiyle reddeder ve [Sistem durumu](#sistem-durumu) sayfası bunu ayrı bir uyarıyla gösterir. Dosyalar kaybolmaz; log dizininde bekler ve kredi yüklendikten sonraki ilk denemede en eskisinden başlayarak imzalanıp arşivlenir. Sağlayıcı erişilemez olduğunda veya istekleri reddettiğinde her taramada (15 dakikada bir) yalnızca en eski dosya denenir; birikmiş dosyaların her biri için ayrı istek gönderilmez.
+
 ## Saklama süresi
 
 `RETENTION_DAYS` sıfırdan büyükse, arşiv dizinindeki gün klasörleri (`archive/YYYY/MM/DD`) klasör adındaki tarihe göre o kadar günden eskiyse silinir. Kontrol açılışta ve 6 saatte bir yapılır. Yalnızca `.zip` arşivleri ve yarım kalmış geçici dosyalar silinir; klasörde başka bir dosya varsa klasör bırakılır. İmzalanmayı bekleyen dosyalar (`logs/`) hiçbir zaman silinmez. Silinen arşivler `netio_archives_deleted_total` metriğiyle sayılır.
@@ -540,6 +542,7 @@ netio.logger daha önce lisans anahtarıyla dağıtılıyordu. Açık kaynak sü
 
 - `.meta` biçimi değişti (sürüm 2). Eski `.meta` dosyalarındaki zincir yeniden hesaplanamıyordu; `verify` bunları uyarı olarak raporlar, zaman damgalarını yine doğrular.
 - Dosyalar artık yalnızca zaman damgası alındıktan sonra arşivlenir.
+- Eski sürüm, zaman damgası birkaç denemede alınamayan dosyalardan vazgeçiyordu; bu dosyalar log dizininde imzasız kalmış olabilir. Yeni sürüm açılışta log dizinindeki bütün kapanmış dosyaları bulur ve en eskisinden başlayarak imzalayıp arşivler. Zamane kullanıyorsanız her dosya bir kredi harcar; bekleyen dosya sayısı ve en eskisi [Sistem durumu](#sistem-durumu) sayfasında görünür.
 - Mevcut log ve arşiv dizinleri olduğu gibi kullanılmaya devam eder; eski 8 sütunlu log dosyaları okunur ve doğrulanır.
 
 ## Geliştirme

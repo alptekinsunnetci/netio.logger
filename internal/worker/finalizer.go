@@ -30,6 +30,11 @@ type (
 // archived only after it has been timestamped; if the TSA is unreachable the
 // file stays in the log directory and is retried on the next sweep, so no
 // file is ever archived unsigned or lost.
+//
+// Once a file cannot be timestamped, the other unsigned files are left alone
+// until the next sweep: a TSA that is down, or one that refuses every request
+// (an exhausted Zamane credit), is then asked about one file per sweep rather
+// than about every file of a backlog, several times each.
 type Finalizer struct {
 	LogDir        string
 	ArchiveDir    string
@@ -48,6 +53,7 @@ type Finalizer struct {
 	pending map[string]struct{}
 	retry   time.Duration // wait between attempts; overridden in tests
 	status  FinalizerStatus
+	held    bool // a timestamp failed: leave unsigned files until the next sweep (Run goroutine only)
 }
 
 // FinalizerStatus reports the progress of signing and archiving.
@@ -132,6 +138,7 @@ func (f *Finalizer) Run(ctx context.Context) {
 }
 
 func (f *Finalizer) sweep() {
+	f.held = false
 	files, err := f.List()
 	if err != nil {
 		log.Printf("Finalizer: cannot list log files: %v", err)
@@ -157,6 +164,9 @@ func (f *Finalizer) process(ctx context.Context, path string) {
 	}
 
 	if !f.HasTimestamp(path) {
+		if f.held {
+			return // the next sweep picks it up again
+		}
 		var err error
 		for attempt := 1; attempt <= timestampAttempts; attempt++ {
 			if err = f.Timestamp(ctx, path); err == nil {
@@ -177,8 +187,9 @@ func (f *Finalizer) process(ctx context.Context, path string) {
 			}
 		}
 		if err != nil {
+			f.held = true
 			metrics.Timestamps.WithLabelValues("failure").Inc()
-			log.Printf("WARNING: %s is not timestamped yet; it stays in the log directory and will be retried", path)
+			log.Printf("WARNING: %s is not timestamped yet; unsigned files stay in the log directory and timestamping is retried at the next sweep", path)
 			f.update(func(s *FinalizerStatus) {
 				s.LastFailure, s.LastTimestampErr = time.Now(), err.Error()
 				s.Failures++

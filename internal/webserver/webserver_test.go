@@ -599,6 +599,23 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+func TestStatusZamaneCredit(t *testing.T) {
+	e := newEnv(t, "p", func(o *Options) {
+		o.Finalizer = &fakeFinalizer{worker.FinalizerStatus{
+			LastTimestampErr: "zamane rejected the request: PKI status 2: 12345 musterisinin kredisi yetersiz!",
+			LastFailure:      o.Now(),
+		}}
+	})
+	var st struct{ Warnings []Warning }
+	get(t, e.h, "/api/status", &st)
+	if len(st.Warnings) == 0 || st.Warnings[0].Level != "error" ||
+		!strings.HasPrefix(st.Warnings[0].Message, "Zamane zaman damgası kredisi tükendi (") ||
+		!strings.Contains(st.Warnings[0].Message, "kredisi yetersiz!") ||
+		!strings.Contains(st.Warnings[0].Message, "Kamu SM hesabınıza kredi yükleyin") {
+		t.Fatalf("warnings: %+v", st.Warnings)
+	}
+}
+
 func TestAuditLog(t *testing.T) {
 	h, _ := testServer(t, "p")
 	get(t, h, "/api/logs?date=2026/03/06&hour=07&ip=10.0.0.1", nil)

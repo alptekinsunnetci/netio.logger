@@ -170,6 +170,71 @@ func TestFinalizer(t *testing.T) {
 	}
 }
 
+// A TSA that refuses every request is asked about one file per sweep, not
+// about every file of a backlog; signed files are still archived meanwhile.
+func TestFinalizerHoldsAfterFailure(t *testing.T) {
+	root := t.TempDir()
+	logDir, archDir := filepath.Join(root, "logs"), filepath.Join(root, "archive")
+	var files []string
+	for _, name := range []string{"2026/05/18/15.log", "2026/05/18/16.log", "2026/05/18/17.log"} {
+		files = append(files, writeHour(t, logDir, name, "x", ".meta"))
+	}
+	signed := writeHour(t, logDir, "2026/05/18/18.log", "y", ".meta", ".zd")
+	files = append(files, signed)
+
+	var mu sync.Mutex
+	var asked []string
+	f := &Finalizer{
+		LogDir: logDir, ArchiveDir: archDir, SystemID: "sys",
+		SweepInterval: time.Hour,
+		InUse:         func(string) bool { return false },
+		List:          func() ([]string, error) { return files, nil },
+		HasTimestamp:  func(p string) bool { return p == signed },
+		Timestamp: func(ctx context.Context, p string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, p)
+			return errors.New("zamane rejected the request: PKI status 2: kredisi yetersiz")
+		},
+		retry: time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.Run(ctx); close(done) }()
+	waitFor(t, func() bool { return f.Status().Archived == 1 })
+	cancel()
+	<-done
+
+	mu.Lock()
+	got := append([]string(nil), asked...)
+	mu.Unlock()
+	if len(got) != timestampAttempts {
+		t.Fatalf("TSA asked %d times (%v), want %d attempts for the oldest file only", len(got), got, timestampAttempts)
+	}
+	for _, p := range got {
+		if p != files[0] {
+			t.Fatalf("TSA asked about %s, want only %s", p, files[0])
+		}
+	}
+	for _, p := range files[:3] {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("unsigned %s left the log directory", p)
+		}
+	}
+	if st := f.Status(); st.Failures != 1 || st.LastArchivedFile != signed {
+		t.Fatalf("status: %+v", st)
+	}
+
+	// The next sweep tries again.
+	f.sweep()
+	f.process(context.Background(), <-f.queue)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 2*timestampAttempts {
+		t.Fatalf("next sweep: TSA asked %d times, want %d", len(asked), 2*timestampAttempts)
+	}
+}
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

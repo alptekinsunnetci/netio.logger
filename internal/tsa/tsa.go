@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -149,6 +150,10 @@ func zamane(ctx context.Context, path string, s *config.TSASettings) error {
 		"-Z", path, s.ZamaneServer, port, s.ZamaneUser, s.ZamanePass, "SHA256")
 	out, err := cmd.CombinedOutput()
 	output := strings.TrimSpace(strings.ReplaceAll(string(out), s.ZamanePass, "********"))
+	if reason := zamaneRejection(output); reason != "" {
+		os.Remove(zd)
+		return errors.New("zamane rejected the request: " + reason)
+	}
 	if err != nil {
 		return fmt.Errorf("zamane failed: %v: %s", err, output)
 	}
@@ -157,6 +162,24 @@ func zamane(ctx context.Context, path string, s *config.TSASettings) error {
 	}
 	log.Printf("Timestamped %s via Zamane", path)
 	return nil
+}
+
+// pkiStatusRe matches the refusal the Zamane client logs, for example
+// "PKI Status: 2, Status String: 12345 musterisinin kredisi yetersiz!",
+// followed on the same or the next line by a Java stack trace.
+var pkiStatusRe = regexp.MustCompile(`(?m)PKI Status:\s*(\d+),\s*Status String:\s*(.*?)\s*(?:tr\.gov\.|$)`)
+
+// zamaneRejection returns the reason the server gave for refusing a request
+// (PKI status 2 and above, RFC 3161), or "" if the output holds none.
+func zamaneRejection(output string) string {
+	m := pkiStatusRe.FindStringSubmatch(output)
+	if m == nil || m[1] == "0" || m[1] == "1" { // granted, grantedWithMods
+		return ""
+	}
+	if m[2] == "" {
+		return "PKI status " + m[1]
+	}
+	return "PKI status " + m[1] + ": " + m[2]
 }
 
 // HasTimestamp reports whether path already has a timestamp: a Zamane token,

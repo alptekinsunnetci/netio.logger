@@ -255,8 +255,11 @@ func (s *server) warnings(now time.Time, coll *collector.Stats, fin *worker.Fina
 	}
 
 	if fin != nil {
-		if fin.LastTimestampErr != "" {
-			add("error", "Zaman damgası alınamıyor: %s. Dosyalar imzalanana kadar log dizininde bekler ve düzenli olarak yeniden denenir.", fin.LastTimestampErr)
+		switch err := fin.LastTimestampErr; {
+		case strings.Contains(err, "zamane rejected") && strings.Contains(strings.ToLower(err), "kredi"):
+			add("error", "Zamane zaman damgası kredisi tükendi (%s). Kamu SM hesabınıza kredi yükleyin; bekleyen dosyalar log dizininde korunur ve kredi yüklendikten sonraki ilk denemede (en geç 15 dakika) sırayla imzalanır.", err)
+		case err != "":
+			add("error", "Zaman damgası alınamıyor: %s. Dosyalar imzalanana kadar log dizininde bekler ve düzenli olarak yeniden denenir.", err)
 		}
 		if fin.LastArchiveErr != "" {
 			add("error", "Arşivleme başarısız: %s", fin.LastArchiveErr)

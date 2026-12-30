@@ -118,6 +118,25 @@ func TestRFC3161RejectsBadResponses(t *testing.T) {
 	}
 }
 
+func TestZamaneRejection(t *testing.T) {
+	const credit = "[2026-Dec-30 11:12:37,524 AM] [INFO ] : Zaman damgasi olusturulacak.\n" +
+		"[2026-Dec-30 11:12:37,983 AM] [ERROR] : PKI Status: 2, Status String: 12345 musterisinin kredisi yetersiz!\n" +
+		"tr.gov.tubitak.uekae.esya.api.common.ESYAException: PKI Status: 2, Status String: 12345 musterisinin kredisi yetersiz!\n" +
+		"\tat tr.gov.tubitak.uekae.esya.api.infra.tsclient.TSClient.a(TSClient.java) ~[ZamaneKS.jar:3.1.32]"
+	for in, want := range map[string]string{
+		credit: "PKI status 2: 12345 musterisinin kredisi yetersiz!",
+		"[ERROR] : PKI Status: 2, Status String: bad request tr.gov.tubitak.X: PKI Status: 2": "PKI status 2: bad request",
+		"PKI Status: 3, Status String: ":               "PKI status 3",
+		"PKI Status: 0, Status String: Operation Okay": "",
+		"[INFO ] : Zaman damgasi olusturuldu.":         "",
+		"":                                             "",
+	} {
+		if got := zamaneRejection(in); got != want {
+			t.Errorf("zamaneRejection(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestZamaneZdCountsAsTimestamp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "10.log")
 	os.WriteFile(path, []byte("x"), 0o644)
