@@ -2,6 +2,42 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.5] - 2026-12-30
+
+Denetim kaydının son olaylarını döndüren fonksiyon sağlamlaştırıldı. Bu, kod taramasının (CodeQL) işaretlediği bir noktaydı. Dışarıdan istismar edilebilir bir açık yoktu; yine de güncellemeniz önerilir.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. Log dizininde imzalanmayı bekleyen çok sayıda saatlik dosya varsa 1.2.4'ün güncelleme notları geçerlidir: ikinci komutu kullanın. 1.1.x'ten geliyorsanız 1.2.0'ın notları da geçerlidir.
+
+### Düzeltmeler
+
+- **Denetim kaydı:** Son olayları döndüren fonksiyon, istekten gelen sayıyı bellek ayırmadan önce kayıt tamponunun boyutuyla sınırlıyor.
+  - API bu sayıyı zaten 1–500 aralığına çektiği için büyük bir değerle bellek tüketilemiyordu.
+  - Fonksiyon negatif bir sayıyla çağrılırsa hata verip duruyordu; artık boş liste döndürüyor.
+  - Kod taraması uyarısı: `go/uncontrolled-allocation-size`.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Binary'ye dahil edilen kütüphanelerin lisansları |
+
 ## [1.2.4] - 2026-12-30
 
 `config.env` dosyasındaki ayarların bir kısmı artık web arayüzünden değiştirilebiliyor: izin verilen cihazlar, saklama süresi, bildirimler, doğrulama ve yedekleme aralığı. Servis de arayüzden yeniden başlatılabiliyor. Ayrıca güncellemenin, servis açılışta çok sayıda bekleyen saatlik dosyayı denetlerken yanlışlıkla geri alınması düzeltildi.
