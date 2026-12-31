@@ -2,6 +2,49 @@
 
 Bu dosyadaki her sürüm bölümü, GitHub sürüm notlarına olduğu gibi aktarılır.
 
+## [1.2.8] - 2026-12-31
+
+Zstd çözücü kütüphanesi (github.com/klauspost/compress) 1.21.0'a yükseltildi. README'ye yaygın güvenlik duvarı ve yönlendirici markaları için NetFlow/IPFIX ayar örnekleri eklendi. Servisin çalışmasında bir değişiklik yok.
+
+### Güncelleme
+
+```bash
+sudo /usr/local/sbin/netio-logger-setup update
+```
+
+1.0.0 kurulumlarında ve lisanslı eski sürümlerde `netio-logger-setup` komutu yoktur; bu sistemleri şöyle güncelleyin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alptekinsunnetci/netio.logger/main/setup.sh | sudo bash -s -- update
+```
+
+Ayarlar, loglar ve arşivler korunur; yeni sürüm başlamazsa eski sürüme dönülür. Log dizininde imzalanmayı bekleyen çok sayıda saatlik dosya varsa 1.2.4'ün güncelleme notları geçerlidir: ikinci komutu kullanın. 1.1.x'ten geliyorsanız 1.2.0'ın notları da geçerlidir.
+
+### Bağımlılıklar
+
+- github.com/klauspost/compress 1.20.2'den 1.21.0'a yükseltildi.
+  - Bu kütüphane yalnızca açık kaynak öncesi sürümlerin zstd ile sıkıştırdığı eski arşivleri okurken kullanılıyor. Yeni arşivler etkilenmez.
+  - Yeni sürüm, zstd çözücüdeki birçok hatayı düzeltiyor ve bozuk veriyi daha sıkı denetliyor.
+  - Lisansı `THIRD_PARTY_NOTICES.txt` içindedir.
+
+### Belgeler
+
+- README'nin "Ağ cihazı ayarları" bölümü genişletildi:
+  - MikroTik, Cisco IOS/IOS XE, Cisco ASA/Firepower, Juniper SRX, Huawei, FortiGate, Palo Alto, Check Point, Sophos, pfSense, OPNsense, Ubiquiti, VyOS ve Linux (softflowd, ipt_NETFLOW) için ayar örnekleri eklendi.
+  - Bir özet tablo, hangi cihazların NAT sonrası adres ve portu gönderdiğini gösteriyor.
+  - Her cihazda dikkat edilmesi gerekenler (örnekleme, zaman aşımları, `ALLOWED_EXPORTERS`) tek listede toplandı.
+
+### Dosyalar
+
+| Dosya | İçerik |
+| :--- | :--- |
+| `netio.logger-linux-amd64` | Linux x86-64 |
+| `netio.logger-linux-arm64` | Linux ARM64 |
+| `netio.logger-windows-amd64.exe` | Windows x86-64 (kurulum scripti yalnızca Linux içindir) |
+| `checksums.txt` | SHA-256 özetleri |
+| `LICENSE`, `NOTICE` | Apache License 2.0 ve atıf metni |
+| `THIRD_PARTY_NOTICES.txt` | Programa dahil edilen kütüphanelerin lisansları |
+
 ## [1.2.7] - 2026-12-30
 
 Web arayüzündeki sekme ve diyalog kimlikleri artık rastgele sayı yerine bir sayaçla üretiliyor. Bu, kod taramasının (CodeQL) işaretlediği bir noktaydı; istismar edilebilir bir açık yoktu. README de baştan güncellendi. Servisin çalışmasında bir değişiklik yok.
